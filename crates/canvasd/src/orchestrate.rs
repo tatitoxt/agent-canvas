@@ -640,6 +640,17 @@ impl Orchestrator {
         } else {
             None
         };
+        let generated_acp_id = if existing_id.is_none()
+            && preallocated_id.is_none()
+            && prepared_session
+                .as_ref()
+                .is_some_and(|prepared| prepared.descriptor.provider == "acp")
+        {
+            Some(crate::agent::new_agent_id())
+        } else {
+            None
+        };
+        let preallocated_id = preallocated_id.or(generated_acp_id.as_deref());
         let launch_command = prepared_session
             .as_ref()
             .map(|prepared| prepared.launch_command.as_str())
@@ -725,6 +736,18 @@ impl Orchestrator {
         } else {
             None
         };
+        if let Some(prepared) = prepared_session
+            .as_ref()
+            .filter(|prepared| prepared.descriptor.provider == "acp")
+        {
+            let session_agent_id = preallocated_id
+                .expect("ACP initial spawns always have a preallocated agent identity");
+            self.store
+                .set_agent_session(session_agent_id, &prepared.descriptor)
+                .map_err(|error| {
+                    format!("failed to persist ACP provider session before launch: {error}")
+                })?;
+        }
         let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
         let mut cmd_attempt = launch_command.to_string();
         let id = loop {
@@ -779,6 +802,14 @@ impl Orchestrator {
                         );
                         remaining.remove(0);
                         continue;
+                    }
+                    if prepared_session
+                        .as_ref()
+                        .is_some_and(|prepared| prepared.descriptor.provider == "acp")
+                    {
+                        if let Some(session_agent_id) = preallocated_id {
+                            let _ = self.store.clear_unclassified_acp_session(session_agent_id);
+                        }
                     }
                     return Err(e.to_string());
                 }
@@ -859,7 +890,11 @@ impl Orchestrator {
             self.cleanup_unregistered_agent(&id);
             return Err(format!("failed to persist agent working directory: {e}"));
         }
-        if session_matches_provider {
+        if session_matches_provider
+            && prepared_session
+                .as_ref()
+                .is_some_and(|prepared| prepared.descriptor.provider != "acp")
+        {
             let prepared = prepared_session
                 .as_ref()
                 .expect("matching prepared session exists");
@@ -868,11 +903,6 @@ impl Orchestrator {
                 return Err(format!(
                     "failed to persist provider session before announcing spawn: {e}"
                 ));
-            }
-        }
-        if let Some(prepared) = &prepared_session {
-            if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
-                tracing::warn!(error = %e, "failed to persist provider session descriptor");
             }
         }
         if let Err(error) = self.store.ensure_agent_thread(&id) {
@@ -1364,6 +1394,26 @@ impl Orchestrator {
                 "could not retire the prior automation run safely: {error}"
             ));
         }
+        if let Some(prepared) = prepared
+            .as_ref()
+            .filter(|prepared| prepared.descriptor.provider == "acp")
+        {
+            // Clear the superseded opaque reference before the asynchronous
+            // ACP runtime can publish the replacement; writing the placeholder
+            // only after spawn would race a very fast provider classification.
+            if let Err(error) = self.store.set_agent_session(agent_id, &prepared.descriptor) {
+                let _ = self.store.agent_resume_failed(agent_id);
+                if let Err(reactivate_error) = self
+                    .store
+                    .automation_reactivate_fresh_pending_agent(agent_id)
+                {
+                    tracing::warn!(error = %reactivate_error, agent_id = %agent_id, "failed to restore automation run after fresh session persistence failure");
+                }
+                return Err(format!(
+                    "failed to replace the prior ACP provider session safely: {error}"
+                ));
+            }
+        }
         let resumed = self.spawn_internal(
             Some(&row.0),
             None,
@@ -1398,12 +1448,7 @@ impl Orchestrator {
         if let Err(error) = self.store.automation_supersede_agent(&id) {
             tracing::warn!(%error, agent_id = %id, "failed to supersede automation run for fresh session");
         }
-        let session = prepared.map(|prepared| {
-            if let Err(error) = self.store.set_agent_session(&id, &prepared.descriptor) {
-                tracing::warn!(%error, "failed to persist fresh provider session descriptor");
-            }
-            prepared.descriptor
-        });
+        let session = prepared.map(|prepared| prepared.descriptor);
         if let Err(error) = self.store.fork_agent_thread(&id) {
             tracing::warn!(%error, agent_id = %id, "failed to fork durable conversation thread for fresh session");
         } else if let Err(error) = self.store.ensure_agent_thread(&id) {

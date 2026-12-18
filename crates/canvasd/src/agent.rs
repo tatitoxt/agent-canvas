@@ -2097,7 +2097,7 @@ impl AgentManager {
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
-        let id = uuid_like();
+        let id = new_agent_id();
         self.spawn_with_id(
             &id, name, command, cwd, repo_root, permission, out_tx, exit_tx, pty_env,
         )
@@ -3254,6 +3254,14 @@ pub fn worktree_branch(worktree: &Path) -> String {
 
 fn uuid_like() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
+
+/// Allocate the same agent identity shape used by [`AgentManager::spawn`].
+/// Spawn orchestration uses this when durable provider metadata must be
+/// registered before an asynchronous structured runtime can start.
+#[doc(hidden)]
+pub fn new_agent_id() -> String {
+    uuid_like()
 }
 
 /// Env var that points a CLI at a per-account config dir, so two

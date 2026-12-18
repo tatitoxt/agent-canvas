@@ -580,6 +580,32 @@ pub(crate) fn handle_fresh_agent_session(
         });
         return;
     }
+    if let Some(prepared) = prepared
+        .as_ref()
+        .filter(|prepared| prepared.descriptor.provider == "acp")
+    {
+        // Clear the superseded opaque reference before the asynchronous ACP
+        // runtime can publish its replacement.
+        if let Err(error) = state
+            .store
+            .set_agent_session(&agent_id, &prepared.descriptor)
+        {
+            let _ = state.store.agent_resume_failed(&agent_id);
+            if let Err(reactivate_error) = state
+                .store
+                .automation_reactivate_fresh_pending_agent(&agent_id)
+            {
+                warn!(error = %reactivate_error, agent_id = %agent_id, "failed to restore automation run after fresh session persistence failure");
+            }
+            send_control(ServerMsg::Error {
+                agent_id: Some(agent_id),
+                message: format!(
+                    "failed to replace the prior ACP provider session safely: {error}"
+                ),
+            });
+            return;
+        }
+    }
     let cwd = state
         .store
         .agent_cwd(&agent_id)
@@ -608,7 +634,10 @@ pub(crate) fn handle_fresh_agent_session(
                 warn!(%error, agent_id = %agent_id, "failed to supersede automation run for fresh session");
             }
             let session = prepared.map(|prepared| prepared.descriptor);
-            if let Some(descriptor) = session.as_ref() {
+            if let Some(descriptor) = session
+                .as_ref()
+                .filter(|descriptor| descriptor.provider != "acp")
+            {
                 if let Err(error) = state.store.set_agent_session(&id, descriptor) {
                     warn!(%error, "failed to persist fresh provider session descriptor");
                 }

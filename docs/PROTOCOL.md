@@ -297,10 +297,12 @@ form `acp:<agent command>` (for example `acp:gemini --acp`). This is still an
 experimental transport, not automatic provider selection. The first launch
 starts a fresh stable-v1 provider session; respawn/resume of the same Canvas
 node reuses the durable opaque provider session id and prefers exact
-`session/resume` over replayed `session/load`. An explicit fresh session first
-replaces the durable reference with an unclassified empty ACP adapter row, so a
-failed launch cannot resurrect the superseded provider conversation; it then
-starts a new provider conversation and forks the durable Canvas thread.
+`session/resume` over replayed `session/load`. Every intentional replacement
+first persists an unclassified empty ACP adapter row before the asynchronous
+provider runtime starts, so even a very fast provider cannot have its exact
+classification overwritten by startup bookkeeping. An explicit fresh session
+then starts a new provider conversation and forks the durable Canvas thread; a
+failed launch cannot resurrect the superseded provider reference.
 Terminal scrollback is absent by design, and structured replies are written
 only by the single process control-plane consumer. Operator chat/steering uses
 `prompt_text`; the raw PTY writer is disabled.

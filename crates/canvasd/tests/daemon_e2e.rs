@@ -4786,10 +4786,11 @@ fn acp_exact_restore_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     std::fs::write(
         &path,
         r#"#!/usr/bin/env python3
-import json, sys
+import json, sys, time
 from pathlib import Path
 
 log = Path(__file__).with_name("restore-log.txt")
+startup_delay = Path(__file__).with_name("startup-delay.txt")
 
 def send(value):
     sys.stdout.write(json.dumps(value) + "\n")
@@ -4803,6 +4804,8 @@ for line in sys.stdin:
     msg = json.loads(line)
     method = msg.get("method")
     if method == "initialize":
+        if startup_delay.exists():
+            time.sleep(float(startup_delay.read_text()))
         send({"jsonrpc":"2.0","id":msg["id"],"result":{
             "protocolVersion":1,
             "agentCapabilities":{"loadSession": True, "sessionCapabilities": {"resume": {}}}
@@ -4997,6 +5000,67 @@ async fn wait_for_thread_events_matching(
         tokio::time::sleep(Duration::from_millis(75)).await;
     }
     events
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_spawn_registers_placeholder_before_provider_classification() {
+    let (fixture, _restore_log) = acp_exact_restore_fixture();
+    std::fs::write(fixture.with_file_name("startup-delay.txt"), "3").unwrap();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3))
+        .await
+        .expect("initial snapshot");
+    let agent_id = spawn_control_agent(&mut ws, "acp ordered start", &command).await;
+
+    // The unclassified placeholder must already be durable before the delayed
+    // provider handshake can classify the exact replacement. This ordering is
+    // what prevents a fast provider classification from being overwritten by
+    // the adapter placeholder.
+    let db_path = d.repo.join(".canvas/board.db");
+    let initial = rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .query_row(
+            "SELECT provider, session_id, strategy FROM agent_sessions WHERE agent_id=?1",
+            [&agent_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .expect("ACP placeholder should be persisted before spawn is announced");
+    assert_eq!(initial, ("acp".to_string(), None, "acp-v1".to_string()));
+
+    let deadline = Instant::now() + Duration::from_secs(7);
+    loop {
+        let row = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT session_id, strategy FROM agent_sessions WHERE agent_id=?1",
+                [&agent_id],
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
+            )
+            .ok();
+        if matches!(
+            row,
+            Some((Some(ref session_id), ref strategy))
+                if session_id == "fixture-exact-session-1" && strategy == "acp-v1-restore"
+        ) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "delayed provider classification did not replace the placeholder"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[cfg(unix)]
@@ -5246,6 +5310,7 @@ async fn acp_respawn_restores_exact_provider_session_and_fresh_starts_new() {
         m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
     })
     .await;
+    std::fs::write(fixture.with_file_name("startup-delay.txt"), "2.5").unwrap();
     ws.send(Message::Text(
         json!({"cmd":"fresh_agent_session","agent_id":agent_id})
             .to_string()
@@ -5261,7 +5326,20 @@ async fn acp_respawn_restores_exact_provider_session_and_fresh_starts_new() {
         fresh.iter().any(|m| m["type"] == "spawned"),
         "fresh ACP session did not spawn: {fresh:?}"
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let fresh_placeholder = rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .query_row(
+            "SELECT session_id, strategy FROM agent_sessions WHERE agent_id=?1",
+            [&agent_id],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
+        )
+        .expect("fresh ACP placeholder should exist before provider startup");
+    assert_eq!(
+        fresh_placeholder,
+        (None, "acp-v1".to_string()),
+        "fresh launch must clear the superseded provider reference before the replacement starts"
+    );
+    let deadline = Instant::now() + Duration::from_secs(6);
     loop {
         let log = std::fs::read_to_string(&restore_log).unwrap_or_default();
         let new_count = log

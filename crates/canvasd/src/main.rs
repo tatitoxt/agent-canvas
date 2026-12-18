@@ -1316,6 +1316,17 @@ fn spawn_agent_inner(
     } else {
         None
     };
+    let generated_acp_id = if existing_id.is_none()
+        && preallocated_id.is_none()
+        && prepared_session
+            .as_ref()
+            .is_some_and(|prepared| prepared.descriptor.provider == "acp")
+    {
+        Some(canvasd::agent::new_agent_id())
+    } else {
+        None
+    };
+    let preallocated_id = preallocated_id.or(generated_acp_id.as_deref());
     let launch_command = prepared_session
         .as_ref()
         .map(|prepared| prepared.launch_command.as_str())
@@ -1329,6 +1340,19 @@ fn spawn_agent_inner(
     } else {
         None
     };
+    if let Some(prepared) = prepared_session
+        .as_ref()
+        .filter(|prepared| prepared.descriptor.provider == "acp")
+    {
+        let session_agent_id =
+            preallocated_id.expect("ACP initial spawns always have a preallocated agent identity");
+        state
+            .store
+            .set_agent_session(session_agent_id, &prepared.descriptor)
+            .map_err(|error| {
+                anyhow!("failed to persist ACP provider session before launch: {error}")
+            })?;
+    }
     let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
     let mut cmd_attempt = launch_command.to_string();
     let id = loop {
@@ -1383,6 +1407,14 @@ fn spawn_agent_inner(
                     );
                     remaining.remove(0);
                     continue;
+                }
+                if prepared_session
+                    .as_ref()
+                    .is_some_and(|prepared| prepared.descriptor.provider == "acp")
+                {
+                    if let Some(session_agent_id) = preallocated_id {
+                        let _ = state.store.clear_unclassified_acp_session(session_agent_id);
+                    }
                 }
                 return Err(e);
             }
@@ -1456,17 +1488,15 @@ fn spawn_agent_inner(
             "failed to persist agent before announcing spawn: {e}"
         ));
     }
-    if let Some(prepared) = &prepared_session {
+    if let Some(prepared) = prepared_session
+        .as_ref()
+        .filter(|prepared| prepared.descriptor.provider != "acp")
+    {
         if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
             cleanup_unregistered_agent(state, &id);
             return Err(anyhow!(
                 "failed to persist provider session before announcing spawn: {e}"
             ));
-        }
-    }
-    if let Some(prepared) = &prepared_session {
-        if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
-            warn!(error = %e, "failed to persist provider session descriptor");
         }
     }
     if let Err(error) = state.store.ensure_agent_thread(&id) {
