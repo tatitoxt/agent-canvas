@@ -381,7 +381,12 @@ fn thread_events(
 ) -> Result<canvasd::store::threads::ThreadEventsData, String> {
     state
         .store
-        .thread_events_scoped(&agent_id, thread_id.as_deref(), after_seq, limit.unwrap_or(200))
+        .thread_events_scoped(
+            &agent_id,
+            thread_id.as_deref(),
+            after_seq,
+            limit.unwrap_or(200),
+        )
         .map_err(|error| error.to_string())
 }
 
