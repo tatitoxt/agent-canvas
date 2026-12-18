@@ -3276,6 +3276,29 @@ pub fn account_env_key(cli: &str) -> Option<&'static str> {
     }
 }
 
+/// Detect a shell startup failure at the launch `exec` boundary. Ordinary
+/// command-not-found output later in an interactive CLI is not a startup
+/// failure and must not rewrite execution history.
+pub fn shell_startup_failure(output: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(output);
+    let failure = text.lines().rev().find(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        (line.contains("exec:")
+            && (line.contains(": not found")
+                || line.contains("no such file or directory")
+                || line.contains("cannot execute")))
+            || line.contains("is not recognized as an internal or external command")
+    })?;
+    let detail = failure
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(200)
+        .collect::<String>();
+    Some(format!(
+        "Agent failed to start: {detail}. Check that the selected CLI is installed and available on PATH."
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4676,6 +4699,15 @@ mod tests {
         manager.kill(id).unwrap();
         drop(held_client);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shell_startup_failure_only_matches_the_exec_boundary() {
+        let missing = b"bash: exec: definitely-missing-cli: not found\n";
+        let failure = super::shell_startup_failure(missing).unwrap();
+        assert!(failure.contains("failed to start"));
+        assert!(failure.contains("definitely-missing-cli"));
+        assert!(super::shell_startup_failure(b"command not found: npm\n").is_none());
     }
 
     #[cfg(unix)]

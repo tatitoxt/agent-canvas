@@ -108,6 +108,45 @@ keep a connection alive. Mint and revoke via `POST /api/tokens` and
 The child's report comes back as a `CANVAS_RESULT: <text>` PTY line →
 `result` event + the edge resolves.
 
+### Local bots and durable run executions
+
+`bots` is an operator-only envelope (`board`, `action`) for local bot profiles,
+reminder occurrences and durable run executions. Profiles are stored in SQLite
+and frozen into each run snapshot, so editing a bot does not rewrite the audit
+of work already launched. Bot instructions and memory are prompt context, not
+credentials; connector access remains mediated by explicit grants.
+
+`reserve` is transactional before process launch. Schema v32 stores each
+execution with a server-generated `execution_id`, the panel/task correlation
+`task_id`, opaque `run`, frozen profile, `origin` (`manual` or `reminder`),
+`dedupe_key`, lifecycle `state`, optional `agent_id`, `thread_id`, timestamps
+and transport `error`. The panel task id is a dedupe/correlation key, not the
+execution identity. Only one `reserved` or `started` row may exist for a task
+or run name, while terminal rows remain as audit history and do not block a
+later retry. A trusted spawn that names a bot task fails closed when no
+matching execution can be linked; it never continues as an unregistered bot
+process.
+
+Lifecycle states are transport truth, not success verdicts:
+
+- `reserved` — recorded before launch, no agent linked yet.
+- `started` — a supervised operator-owned spawn linked the execution. CLI
+  fallback may replace `agent_id` without creating a second execution; the
+  execution's `thread_id` follows the replacement conversation.
+- `ended` — the linked process ended. This does **not** mean the task
+  succeeded; review the conversation/worktree before retrying.
+- `spawn_failed` — launch failed before any agent started. `release` moves an
+  unlaunched reservation here and may restore the consumed reminder ticket.
+- `interrupted` — the host restarted while the run was reserved or started.
+  This is ambiguous and must be reviewed before retrying.
+- `released` — reserved for an explicit future cancellation path.
+
+`list` still includes the legacy derived `status` field for older clients, but
+clients should use durable `state` for execution history and live agent status
+only while `state` is `started`. Restoring a database snapshot marks active or
+reserved runs `interrupted` and defers reminder due times by their full
+interval, so a copied/restored board never fires bot work immediately.
+
 ### Plan-DAG tasks
 
 `plan_tasks` is one envelope (`request_id`, `action`) for the durable task

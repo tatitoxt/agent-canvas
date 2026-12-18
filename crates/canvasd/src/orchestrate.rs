@@ -483,6 +483,7 @@ impl Orchestrator {
             tracing::warn!(agent_id = id, %error, "failed to stop agent after registration error");
         }
         let _ = self.store.agent_status(id, "exited");
+        let _ = self.store.bot_run_launch_aborted(id);
     }
 
     /// Memory file for a node: the board repo's `.canvas/memory.md`, or the
@@ -1125,12 +1126,27 @@ impl Orchestrator {
                         }
                     }
                 }
+                let mut startup_error = None;
+                if !fell_back {
+                    if let Some(output) = watcher.agents.scrollback(&id) {
+                        if let Some(message) = crate::agent::shell_startup_failure(&output) {
+                            startup_error = Some(message.clone());
+                            watcher.emit_control(ServerMsg::Error {
+                                agent_id: Some(id.clone()),
+                                message,
+                            });
+                        }
+                    }
+                }
                 let _ = watcher.store.agent_status(&id, "exited");
                 // A same-id restart can be registered before this delayed
                 // exit event is processed. The replacement owns the agent
                 // credential now, so the old PTY's death must not revoke it.
                 let replacement_live = watcher.agents.is_alive(&id);
                 if !replacement_live {
+                    let _ = watcher
+                        .store
+                        .bot_run_agent_exited(&id, startup_error.as_deref());
                     if let Some(hook) = &watcher.agent_exit_hook {
                         hook(&id, exited_at);
                     }
@@ -1268,6 +1284,7 @@ impl Orchestrator {
             true,
         )?;
         crate::control::restore_automation_guardrail(&self.store, &self.agents, &id);
+        let _ = self.store.bot_run_agent_restarted(&id);
         let _ = ready.send(());
         let session = self.store.agent_session(&id).ok().flatten();
         self.emit_control(ServerMsg::Spawned {
@@ -1346,6 +1363,7 @@ impl Orchestrator {
         };
         let (id, board, ready) = resumed;
         crate::control::restore_automation_guardrail(&self.store, &self.agents, &id);
+        let _ = self.store.bot_run_agent_restarted(&id);
         let worktree = self
             .agents
             .worktree(&id)
@@ -1487,7 +1505,32 @@ impl Orchestrator {
 
     /// Normal node spawn: low-level spawn + optional Plan-DAG assignment +
     /// quick-request injection + Spawned event.
-    pub fn spawn_node(&self, mut params: SpawnParams) -> Result<String, String> {
+    pub fn spawn_node(&self, params: SpawnParams) -> Result<String, String> {
+        let failure = params
+            .bot_reservation_trusted
+            .then(|| {
+                params.bot_task_id.as_ref().map(|task_id| {
+                    (
+                        params.board_id.clone(),
+                        task_id.clone(),
+                        params.name.clone(),
+                    )
+                })
+            })
+            .flatten();
+        let result = self.spawn_node_inner(params);
+        if let (Err(error), Some((board_id, task_id, run))) = (&result, failure) {
+            if let Err(mark_error) =
+                self.store
+                    .bot_run_spawn_failed(board_id.as_deref(), &task_id, &run, error)
+            {
+                tracing::warn!(error = %mark_error, "failed to record bot spawn failure");
+            }
+        }
+        result
+    }
+
+    fn spawn_node_inner(&self, mut params: SpawnParams) -> Result<String, String> {
         let level = protocol::normalize_permission(params.permission.as_deref());
         let plan_task = if let Some(task_id) = params.plan_task_id {
             let launch = prepare_plan_launch(

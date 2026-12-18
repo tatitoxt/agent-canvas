@@ -154,9 +154,14 @@ function Profiles({board}: {board:string}) {
       {data?.runs.map(r=>{
         const agent = r.agent_id ? agents[r.agent_id] : undefined;
         const id = panels?.[r.task_id] ? r.task_id : agent?.id;
-        return <div className="bot-run" key={r.task_id}><b>{data.bots.find(b=>b.id===r.bot_id)?.name}</b>
-          <small>{agent?.status ?? r.status}</small>
-          <button disabled={!id} title={r.created} onClick={()=>{
+        const transport = r.state === "started"
+          ? agent?.status === "exited" ? "ended" : agent?.status ?? r.status
+          : r.state;
+        const status = transport.replaceAll("_", " ");
+        const detail = [r.origin, r.created, r.error].filter(Boolean).join(" · ");
+        return <div className="bot-run" key={r.execution_id}><b>{data.bots.find(b=>b.id===r.bot_id)?.name}</b>
+          <small title={detail}>{status}</small>
+          <button disabled={!id} title={detail} onClick={()=>{
             if (!id) return;
             const s=useBoard.getState();
             if (panels?.[id]?.collapsed) s.collapsePanelNode(id, false);

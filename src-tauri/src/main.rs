@@ -5393,6 +5393,19 @@ fn restore_native_sessions(
                     if !replacement_live {
                         exit_auth.revoke_agent_exiting_at(&id, exited_at);
                     }
+                    let startup_error = exit_core
+                        .agents
+                        .scrollback(&id)
+                        .and_then(|output| canvasd::agent::shell_startup_failure(&output));
+                    if let Some(message) = startup_error.clone() {
+                        exit_core.emit_control(ServerMsg::Error {
+                            agent_id: Some(id.clone()),
+                            message,
+                        });
+                    }
+                    if !replacement_live {
+                        let _ = exit_core.store.bot_run_agent_exited(&id, startup_error.as_deref());
+                    }
                     let _ = exit_core.store.agent_status(&id, "exited");
                     exit_core.agents.clear_automation(&id);
                     if let Some(edge_id) = exit_core.pending_results.lock().unwrap().remove(&id) {
