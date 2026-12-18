@@ -1003,13 +1003,20 @@ fn spawn_agent_inner(
             // Chain fallback: a PTY dying within seconds of launch never gave
             // the user a working agent — retry the next CLI with the same
             // parameters and announce the replacement.
+            let bot_cancelled = match store2.bot_run_finish_cancelled_agent(&id) {
+                Ok(cancelled) => cancelled,
+                Err(error) => {
+                    warn!(agent_id = %id, %error, "could not reconcile cancelled bot execution");
+                    false
+                }
+            };
             let fb = state_fb.pending_fallbacks.lock().unwrap().remove(&id);
             let startup_plan_failure = fb.as_ref().is_some_and(|fb| {
                 fb.plan_launch
                     && exited_at.saturating_duration_since(fb.spawned_at)
                         < std::time::Duration::from_secs(5)
             });
-            if let Some(fb) = fb {
+            if let Some(fb) = fb.filter(|_| !bot_cancelled) {
                 if exited_at.saturating_duration_since(fb.spawned_at)
                     < std::time::Duration::from_secs(5)
                     && !fb.remaining.is_empty()
@@ -2020,7 +2027,9 @@ async fn handle_socket(
                     }
                     if matches!(
                         msg,
-                        ServerMsg::ThreadChanged { .. } | ServerMsg::SessionUpdated { .. }
+                        ServerMsg::ThreadChanged { .. }
+                            | ServerMsg::SessionUpdated { .. }
+                            | ServerMsg::BotsChanged { .. }
                     ) && !matches!(writer_principal, ClientPrincipal::Operator)
                     {
                         continue;
@@ -2634,15 +2643,39 @@ fn handle_client_msg_scoped(
             board,
             action,
         } => {
-            let (data, error) = match state.store.bot_action(&board, action) {
+            let mutating = !matches!(
+                &action,
+                canvasd::store::bots::BotAction::List | canvasd::store::bots::BotAction::Due
+            );
+            let result = match action {
+                canvasd::store::bots::BotAction::Cancel { execution_id } => {
+                    canvasd::orchestrate::cancel_bot_run_execution(
+                        &state.store,
+                        &state.agents,
+                        &*state.pending_fallbacks,
+                        &board,
+                        &execution_id,
+                        send_control,
+                    )
+                }
+                action => state
+                    .store
+                    .bot_action(&board, action)
+                    .map_err(|error| error.to_string()),
+            };
+            let succeeded = result.is_ok();
+            let (data, error) = match result {
                 Ok(data) => (Some(data), None),
-                Err(e) => (None, Some(e.to_string())),
+                Err(error) => (None, Some(error)),
             };
             send_control(ServerMsg::Bots {
                 request_id,
                 data,
                 error,
             });
+            if mutating && succeeded {
+                send_control(ServerMsg::BotsChanged { board_id: board });
+            }
         }
         ClientMsg::PlanTasks { request_id, action } => {
             let mutating = action.is_mutation();

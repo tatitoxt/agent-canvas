@@ -808,6 +808,8 @@ export type BoardState = {
   planTaskLaunchSupported: boolean;
   /** Whether bot reservation and process launch are one daemon-owned operation. */
   botAtomicLaunchSupported: boolean;
+  /** Whether terminal bot executions support durable review and cancellation. */
+  botRunReviewSupported: boolean;
   /** Whether the connected daemon can apply operator dependency-edge edits. */
   planTaskDependencyEditSupported: boolean;
   /** Whether dependency replacement rejects saves based on a stale edge baseline. */
@@ -1480,6 +1482,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   agentThreadsSupported: false,
   planTaskLaunchSupported: false,
   botAtomicLaunchSupported: false,
+  botRunReviewSupported: false,
   planTaskDependencyEditSupported: false,
   planTaskDependencyCasSupported: false,
   // Don't allow create actions in the brief render before the initial daemon

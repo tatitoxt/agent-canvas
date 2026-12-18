@@ -421,6 +421,7 @@ export type ForkOutputResult = {
 export type ServerMsg =
   | { type: "spawn_failed"; name: string; message: string }
   | { type: "bots"; request_id: string; data: BotData | null; error: string | null }
+  | { type: "bots_changed"; board_id: string }
   | {
       type: "plan_tasks";
       request_id: string;

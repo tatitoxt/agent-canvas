@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 33;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 34;
 const PENDING_RESTORE: &str = "restore-pending.db";
 
 /// Maximum durable image evidence payload. SQLite length is checked before
@@ -208,6 +208,60 @@ pub enum CoordinatorInputReservation {
     New,
     Existing(CoordinatorInputRecord),
     TargetMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotRunCancelStart {
+    /// Terminal or already cancelled work needed no process action.
+    AlreadyFinished,
+    /// Pre-launch or corrupted-link work was released without a live process.
+    Finished,
+    /// The operator intent is durable; the transport must kill this process
+    /// and then call `bot_run_cancel_finish` even if the exit watcher wins.
+    Kill(String),
+}
+
+pub(crate) fn valid_bot_execution_id(execution_id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !execution_id.is_empty()
+            && execution_id.len() <= 120
+            && execution_id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')),
+        "invalid bot execution id"
+    );
+    Ok(())
+}
+
+pub(crate) fn mark_bot_run_reviewed(
+    conn: &Connection,
+    board_id: &str,
+    execution_id: &str,
+) -> Result<bool> {
+    valid_bot_execution_id(execution_id)?;
+    let state: Option<String> = conn
+        .query_row(
+            "SELECT state FROM bot_runs WHERE board_id=?1 AND execution_id=?2",
+            (board_id, execution_id),
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(state) = state else {
+        anyhow::bail!("bot execution is unavailable");
+    };
+    anyhow::ensure!(
+        matches!(
+            state.as_str(),
+            "ended" | "spawn_failed" | "released" | "interrupted"
+        ),
+        "bot execution is still active"
+    );
+    Ok(conn.execute(
+        "UPDATE bot_runs SET reviewed_at=datetime('now')
+         WHERE board_id=?1 AND execution_id=?2 AND reviewed_at IS NULL
+           AND state IN ('ended','spawn_failed','released','interrupted')",
+        (board_id, execution_id),
+    )? == 1)
 }
 
 pub struct Store {
@@ -785,6 +839,8 @@ impl Store {
                     finished_at TEXT,
                     error TEXT,
                     reconciled_at TEXT,
+                    reviewed_at TEXT,
+                    cancel_requested_at TEXT,
                     thread_id TEXT,
                     PRIMARY KEY(board_id,execution_id)
                 );
@@ -1058,6 +1114,30 @@ impl Store {
             )?;
             if !has_bot_run_reconciled_at {
                 migration.execute("ALTER TABLE bot_runs ADD COLUMN reconciled_at TEXT", [])?;
+            }
+            // v33 → v34: review and cancellation are execution facts, not
+            // ephemeral inbox dismissal. `reviewed_at` resolves a terminal
+            // result exactly once; `cancel_requested_at` records operator
+            // intent before process teardown so a racing exit watcher cannot
+            // turn a requested cancellation into an ordinary successful end.
+            let has_bot_run_reviewed_at: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='reviewed_at')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_bot_run_reviewed_at {
+                migration.execute("ALTER TABLE bot_runs ADD COLUMN reviewed_at TEXT", [])?;
+            }
+            let has_bot_run_cancel_requested_at: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='cancel_requested_at')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_bot_run_cancel_requested_at {
+                migration.execute(
+                    "ALTER TABLE bot_runs ADD COLUMN cancel_requested_at TEXT",
+                    [],
+                )?;
             }
             migration.execute_batch(
                 "CREATE UNIQUE INDEX IF NOT EXISTS bot_runs_active_task_unique
@@ -1807,13 +1887,24 @@ impl Store {
                     [],
                     |row| row.get(0),
                 )?
-            } else {
+            } else if schema_version == 33 {
                 conn.query_row(
                     "SELECT COUNT(*) = 16 AND SUM(
                         (name IN ('execution_id','board_id') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk > 0) OR
                         (name IN ('bot_id','task_id','run','created','origin','dedupe_key','state') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk = 0) OR
                         (name IN ('agent_id','profile','started_at','finished_at','error','reconciled_at','thread_id') AND upper(type) = 'TEXT' AND [notnull] = 0 AND pk = 0)
                      ) = 16
+                     FROM pragma_table_info('bot_runs')",
+                    [],
+                    |row| row.get(0),
+                )?
+            } else {
+                conn.query_row(
+                    "SELECT COUNT(*) = 18 AND SUM(
+                        (name IN ('execution_id','board_id') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk > 0) OR
+                        (name IN ('bot_id','task_id','run','created','origin','dedupe_key','state') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk = 0) OR
+                        (name IN ('agent_id','profile','started_at','finished_at','error','reconciled_at','reviewed_at','cancel_requested_at','thread_id') AND upper(type) = 'TEXT' AND [notnull] = 0 AND pk = 0)
+                     ) = 18
                      FROM pragma_table_info('bot_runs')",
                     [],
                     |row| row.get(0),
@@ -2282,6 +2373,7 @@ impl Store {
                 let linked = tx.execute(
                     "UPDATE bot_runs SET agent_id=?1,state='started',
                         started_at=COALESCE(started_at,datetime('now')),finished_at=NULL,error=NULL,
+                        reviewed_at=NULL,cancel_requested_at=NULL,
                         thread_id='thread-' || ?1
                      WHERE execution_id=(
                        SELECT execution_id FROM bot_runs
@@ -2307,6 +2399,7 @@ impl Store {
                 tx.execute(
                     "UPDATE bot_runs SET agent_id=?1,state='started',
                         started_at=COALESCE(started_at,datetime('now')),finished_at=NULL,error=NULL,
+                        reviewed_at=NULL,cancel_requested_at=NULL,
                         thread_id='thread-' || ?1
                      WHERE board_id=COALESCE(?2,'main') AND run=?3 AND agent_id IS NULL
                      AND state IN ('reserved','interrupted')
@@ -2367,13 +2460,109 @@ impl Store {
         )?)
     }
 
+    /// Resolve a terminal bot result in the operator inbox. The execution id
+    /// is the stable event id: a second review is an idempotent no-op, while
+    /// active work cannot be hidden as though it were already a result.
+    pub fn bot_run_mark_reviewed(&self, board_id: &str, execution_id: &str) -> Result<bool> {
+        mark_bot_run_reviewed(&self.conn.lock().unwrap(), board_id, execution_id)
+    }
+
+    /// Start an operator cancellation. The intent is written before any PTY
+    /// teardown so a racing exit cannot be mistaken for an unassisted end.
+    pub fn bot_run_cancel_begin(
+        &self,
+        board_id: &str,
+        execution_id: &str,
+    ) -> Result<BotRunCancelStart> {
+        valid_bot_execution_id(execution_id)?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let row: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT state,agent_id FROM bot_runs WHERE board_id=?1 AND execution_id=?2",
+                (board_id, execution_id),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((state, agent_id)) = row else {
+            anyhow::bail!("bot execution is unavailable");
+        };
+        let result = match state.as_str() {
+            "reserved" => {
+                tx.execute(
+                    "UPDATE bot_runs SET state='released', finished_at=datetime('now'),
+                        error='cancelled before launch', reviewed_at=datetime('now'),
+                        cancel_requested_at=datetime('now')
+                     WHERE board_id=?1 AND execution_id=?2 AND state='reserved'",
+                    (board_id, execution_id),
+                )?;
+                BotRunCancelStart::Finished
+            }
+            "started" => {
+                tx.execute(
+                    "UPDATE bot_runs SET cancel_requested_at=COALESCE(cancel_requested_at,datetime('now'))
+                     WHERE board_id=?1 AND execution_id=?2 AND state='started'",
+                    (board_id, execution_id),
+                )?;
+                if let Some(agent_id) = agent_id {
+                    BotRunCancelStart::Kill(agent_id)
+                } else {
+                    tx.execute(
+                        "UPDATE bot_runs SET state='released', finished_at=datetime('now'),
+                            error='cancelled before agent link', reviewed_at=datetime('now')
+                         WHERE board_id=?1 AND execution_id=?2 AND state='started'",
+                        (board_id, execution_id),
+                    )?;
+                    BotRunCancelStart::Finished
+                }
+            }
+            "ended" | "spawn_failed" | "released" | "interrupted" => {
+                BotRunCancelStart::AlreadyFinished
+            }
+            other => anyhow::bail!("unknown bot execution state: {other}"),
+        };
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Finish cancellation after the transport has removed the process from
+    /// its manager. The cancel marker deliberately allows this to win over a
+    /// racing `ended` transition; the row remains a cancellation requested by
+    /// the operator rather than ambiguous natural termination.
+    pub fn bot_run_cancel_finish(&self, board_id: &str, execution_id: &str) -> Result<bool> {
+        valid_bot_execution_id(execution_id)?;
+        Ok(self.conn.lock().unwrap().execute(
+            "UPDATE bot_runs SET state='released', finished_at=datetime('now'),
+                error='cancelled by operator before exit was observed',
+                reviewed_at=datetime('now')
+             WHERE board_id=?1 AND execution_id=?2 AND cancel_requested_at IS NOT NULL
+               AND state IN ('started','ended')",
+            (board_id, execution_id),
+        )? == 1)
+    }
+
+    /// Settle a cancelled execution from the exit watcher itself. The watcher
+    /// checks this before consuming CLI fallback so a cancel that lands while
+    /// fallback bookkeeping is already in progress cannot spawn replacement
+    /// work the operator explicitly stopped.
+    pub fn bot_run_finish_cancelled_agent(&self, agent_id: &str) -> Result<bool> {
+        Ok(self.conn.lock().unwrap().execute(
+            "UPDATE bot_runs SET state='released', finished_at=datetime('now'),
+                error='cancelled by operator before exit was observed',
+                reviewed_at=datetime('now')
+             WHERE agent_id=?1 AND cancel_requested_at IS NOT NULL
+               AND state IN ('started','ended')",
+            [agent_id],
+        )? == 1)
+    }
+
     /// Reactivate the same durable execution when the operator explicitly
     /// respawns/resumes its agent. Fresh provider sessions intentionally do
     /// not call this: they are a new conversation, not continuation of the run.
     pub fn bot_run_agent_restarted(&self, agent_id: &str) -> Result<usize> {
         Ok(self.conn.lock().unwrap().execute(
             "UPDATE bot_runs SET state='started', started_at=COALESCE(started_at,datetime('now')),
-                finished_at=NULL, error=NULL
+                finished_at=NULL, error=NULL, reviewed_at=NULL, cancel_requested_at=NULL
              WHERE execution_id=(
                SELECT execution_id FROM bot_runs
                WHERE agent_id=?1 AND state IN ('interrupted','ended')
@@ -4416,14 +4605,16 @@ mod database_restore_tests {
     }
 
     #[test]
-    fn v32_bot_run_snapshots_gain_the_release_reconciliation_marker() {
+    fn v32_bot_run_snapshots_gain_review_and_reconciliation_markers() {
         let root = tempfile::tempdir().unwrap();
         let original = Store::open(root.path()).unwrap();
         let snapshot = root.path().join("v32-bot-runs.db");
         original.backup_database(&snapshot).unwrap();
         let conn = rusqlite::Connection::open(&snapshot).unwrap();
         conn.execute_batch(
-            "ALTER TABLE bot_runs DROP COLUMN reconciled_at;
+            "ALTER TABLE bot_runs DROP COLUMN cancel_requested_at;
+             ALTER TABLE bot_runs DROP COLUMN reviewed_at;
+             ALTER TABLE bot_runs DROP COLUMN reconciled_at;
              PRAGMA user_version = 32;",
         )
         .unwrap();
@@ -4439,12 +4630,14 @@ mod database_restore_tests {
         let destination = tempfile::tempdir().unwrap();
         Store::restore_database_snapshot(destination.path(), &snapshot).unwrap();
         let upgraded = Store::open(destination.path()).unwrap();
-        let has_marker: bool = upgraded.conn.lock().unwrap().query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='reconciled_at')",
+        let markers: (bool, bool, bool) = upgraded.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='reconciled_at'),
+                    EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='reviewed_at'),
+                    EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='cancel_requested_at')",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).unwrap();
-        assert!(has_marker);
+        assert_eq!(markers, (true, true, true));
     }
 
     #[test]

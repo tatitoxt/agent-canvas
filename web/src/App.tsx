@@ -1,4 +1,5 @@
 import { useBotReminders } from "./store/botReminders";
+import { useBotRuns } from "./store/botRuns";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MiniMap,
@@ -950,6 +951,7 @@ function Board() {
 
 export function App() {
   useBotReminders(true);
+  useBotRuns(true);
   return (
     <ReactFlowProvider>
       {/* Excalidraw-style sloppiness for whiteboard shapes */}

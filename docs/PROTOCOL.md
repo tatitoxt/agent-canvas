@@ -125,11 +125,12 @@ before launch setup. This closes the client-disconnect gap that could strand a
 reservation for work nobody started. The legacy `reserve` + spawn sequence
 remains accepted for older clients.
 
-Schema v33 stores each execution with a server-generated `execution_id`, the
+Schema v34 stores each execution with a server-generated `execution_id`, the
 panel/task correlation `task_id`, opaque `run`, frozen profile, `origin`
 (`manual` or `reminder`), `dedupe_key`, lifecycle `state`, optional `agent_id`,
-`thread_id`, timestamps, transport `error` and an internal release
-reconciliation marker. The panel task id is a
+`thread_id`, timestamps, transport `error`, an internal release reconciliation
+marker, an operator `reviewed_at` resolution timestamp and an internal
+cancellation-intent marker. The panel task id is a
 dedupe/correlation key, not the execution identity. Only one `reserved` or
 `started` row may exist for a task or run name, while terminal rows remain as
 audit history and do not block a later retry. A trusted spawn that names a bot
@@ -153,7 +154,20 @@ Lifecycle states are transport truth, not success verdicts:
   transport failure state.
 - `interrupted` — the host restarted while the run was reserved or started.
   This is ambiguous and must be reviewed before retrying.
-- `released` — reserved for an explicit future cancellation path.
+- `released` — the operator explicitly cancelled reserved or started work.
+  Cancellation records operator intent before process teardown; a racing exit
+  watcher cannot rewrite it as a natural `ended` result. Cancelled rows are
+  already operator-reviewed and do not remain in Inbox.
+
+`mark_reviewed` resolves one terminal execution (`ended`, `spawn_failed`,
+`interrupted` or an already terminal `released` row) by its stable execution id.
+Repeating it is idempotent; active
+work cannot be hidden as a result. `cancel` is transport-owned rather than a
+plain store mutation: the daemon/native shell records cancellation intent,
+removes the linked process without consuming CLI fallback, then reconciles the
+execution as `released` exactly once. Successful bot mutations broadcast a
+payload-free `bots_changed` invalidation so every operator client refetches
+through the authorized RPC and Inbox/badge count the same execution ids.
 
 `list` still includes the legacy derived `status` field for older clients, but
 clients should use durable `state` for execution history and live agent status

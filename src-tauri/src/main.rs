@@ -338,10 +338,32 @@ fn bots(
     board: String,
     action: canvasd::store::bots::BotAction,
 ) -> Result<canvasd::store::bots::BotData, String> {
-    state
-        .store
-        .bot_action(&board, action)
-        .map_err(|e| e.to_string())
+    let mutating = !matches!(
+        &action,
+        canvasd::store::bots::BotAction::List | canvasd::store::bots::BotAction::Due
+    );
+    let result = match action {
+        canvasd::store::bots::BotAction::Cancel { execution_id } => {
+            canvasd::orchestrate::cancel_bot_run_execution(
+                &state.store,
+                &state.orchestrator.agents,
+                &*state.orchestrator.pending_fallbacks,
+                &board,
+                &execution_id,
+                |msg| state.orchestrator.emit_control(msg),
+            )
+        }
+        action => state
+            .store
+            .bot_action(&board, action)
+            .map_err(|e| e.to_string()),
+    };
+    if mutating && result.is_ok() {
+        state
+            .orchestrator
+            .emit_control(ServerMsg::BotsChanged { board_id: board });
+    }
+    result
 }
 
 #[tauri::command]

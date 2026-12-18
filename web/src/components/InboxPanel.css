@@ -15,6 +15,7 @@
   font-size: var(--cv-text-xxs); font-variant-numeric: tabular-nums;
 }
 .cv-inbox-stream { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; }
+.cv-inbox-stream > .bot-review { margin: 0; }
 .cv-inbox-stream > :is(button,div):not(.cv-inbox-caption) {
   border-radius: 15px !important;
   border: 1px solid var(--cv-hairline) !important;
