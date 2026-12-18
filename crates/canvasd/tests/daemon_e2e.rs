@@ -4774,10 +4774,20 @@ for line in sys.stdin:
 }
 
 async fn spawn_control_agent(ws: &mut Ws, name: &str, command: &str) -> String {
+    spawn_control_agent_scoped(ws, name, command, None).await
+}
+
+async fn spawn_control_agent_scoped(
+    ws: &mut Ws,
+    name: &str,
+    command: &str,
+    workspace_id: Option<&str>,
+) -> String {
+    let workspace = workspace_id.map_or(Value::Null, |id| json!(id));
     ws.send(Message::Text(
         json!({
             "cmd": "spawn_agent", "name": name, "command": command,
-            "cwd": ".", "workspace_id": null, "permission": "auto", "board_id": "main"
+            "cwd": ".", "workspace_id": workspace, "permission": "auto", "board_id": "main"
         })
         .to_string()
         .into(),
@@ -4792,6 +4802,27 @@ async fn spawn_control_agent(ws: &mut Ws, name: &str, command: &str) -> String {
         .iter()
         .find(|m| m["type"] == "spawned")
         .unwrap_or_else(|| panic!("agent {name} did not spawn: {spawned:?}"))["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn create_workspace_control(ws: &mut Ws, name: &str, repo: &std::path::Path) -> String {
+    ws.send(Message::Text(
+        json!({"cmd":"create_workspace","name":name,"repo":repo.to_string_lossy()})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let created = collect_until(ws, Duration::from_secs(5), |m| {
+        m["type"] == "workspace_created"
+    })
+    .await;
+    created
+        .iter()
+        .find(|m| m["type"] == "workspace_created")
+        .unwrap_or_else(|| panic!("workspace {name} was not created: {created:?}"))["workspace_id"]
         .as_str()
         .unwrap()
         .to_string()
@@ -5020,6 +5051,99 @@ async fn acp_threads_are_isolated_between_two_agents() {
     assert!(!second_events.iter().any(|event| event["body"]
         .as_str()
         .is_some_and(|body| body.contains("alpha private prompt"))));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_threads_are_isolated_between_two_projects_with_the_same_name() {
+    let fixture = acp_echo_permission_fixture();
+    let first_repo = temp_git_repo("acp-same-name-a");
+    let second_repo = temp_git_repo("acp-same-name-b");
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let canvas_id = initial
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("snapshot")["canvas_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let first_workspace = create_workspace_control(&mut ws, "same-name-project", &first_repo).await;
+    let second_workspace =
+        create_workspace_control(&mut ws, "same-name-project", &second_repo).await;
+    assert_ne!(first_workspace, second_workspace);
+    let first = spawn_control_agent_scoped(
+        &mut ws,
+        "acp-same-project-a",
+        &command,
+        Some(&first_workspace),
+    )
+    .await;
+    let second = spawn_control_agent_scoped(
+        &mut ws,
+        "acp-same-project-b",
+        &command,
+        Some(&second_workspace),
+    )
+    .await;
+    for (request_id, agent_id, text) in [
+        ("same-name-a", first.as_str(), "project alpha prompt"),
+        ("same-name-b", second.as_str(), "project beta prompt"),
+    ] {
+        ws.send(Message::Text(
+            json!({
+                "cmd":"coordinator_input", "request_id":request_id,
+                "canvas_id":canvas_id, "board_id":"main", "agent_id":agent_id,
+                "data":base64::engine::general_purpose::STANDARD.encode(text.as_bytes()),
+                "input_mode":"prompt_text"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    }
+    let first_events = wait_for_thread_events_matching(
+        &mut ws,
+        &first,
+        "read-same-name-a",
+        Duration::from_secs(8),
+        |events| {
+            events
+                .iter()
+                .any(|event| event["body"] == "fixture reply: project alpha prompt")
+        },
+    )
+    .await;
+    let second_events = wait_for_thread_events_matching(
+        &mut ws,
+        &second,
+        "read-same-name-b",
+        Duration::from_secs(8),
+        |events| {
+            events
+                .iter()
+                .any(|event| event["body"] == "fixture reply: project beta prompt")
+        },
+    )
+    .await;
+    assert!(!first_events.iter().any(|event| event["body"]
+        .as_str()
+        .is_some_and(|body| body.contains("project beta prompt"))));
+    assert!(!second_events.iter().any(|event| event["body"]
+        .as_str()
+        .is_some_and(|body| body.contains("project alpha prompt"))));
 }
 
 #[cfg(unix)]
