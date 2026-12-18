@@ -57,13 +57,17 @@ function releaseFailedBotSpawn(get: ConnectionGet, transport: DaemonTransport | 
         ticket: task.ticket,
         task_id: panelId,
         run: name,
-      }).then(({ released, reminder_restored }) => {
-        if (!released || transport !== getDaemonClient()) return;
+      }).then((result) => {
+        if (!result || transport !== getDaemonClient()) return;
+        window.dispatchEvent(new Event("cv-bot-runs-changed"));
         const live = get();
         const current = live.panelNodes[boardId]?.[panelId]?.task;
+        // spawn_failed is a server-side pre-launch verdict. Once the release
+        // RPC itself is confirmed, restoring the draft is safe even when the
+        // atomic launch already audited its reservation as terminally failed.
         if (current?.run === name && !current.agentId) {
           live.updateCanvasTask(panelId, { ...current, run: undefined, started: undefined, agentId: undefined });
-          live.notify(reminder_restored
+          live.notify(result.reminder_restored
             ? "Could not start the bot task. The reminder is due again."
             : "Could not start the bot task. The draft was restored.");
         }
@@ -309,6 +313,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const launch = Object.values(get().panelNodes[msg.board_id ?? "main"] ?? {})
               .find(n => n.task && n.task.run === msg.name && (n.task.bot ? true : taskCommand(n.task) === msg.command))?.task;
             if (launch && !launch.agentId) get().watchTaskStart(msg.agent_id, taskPrompt(launch));
+            if (launch?.bot) window.dispatchEvent(new Event("cv-bot-runs-changed"));
             // A spawn that was asked for a canvas terminal card (right-click
             // "New terminal") pops out at the remembered spot.
             const pendingTerminal = get().pendingTermPositions[msg.name];
@@ -1184,6 +1189,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               acpPermissionBridgeSupported: msg.features?.includes("acp_permission_bridge") ?? false,
               agentThreadsSupported: msg.features?.includes("agent_threads") ?? false,
               planTaskLaunchSupported: msg.features?.includes("plan_task_launch") ?? false,
+              botAtomicLaunchSupported: msg.features?.includes("bot_atomic_launch") ?? false,
               planTaskDependencyEditSupported: msg.features?.includes("plan_task_dependency_edit") ?? false,
               planTaskDependencyCasSupported: msg.features?.includes("plan_task_dependency_cas") ?? false,
               repoUrl: msg.repo_url ?? null,

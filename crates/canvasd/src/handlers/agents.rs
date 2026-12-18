@@ -38,6 +38,8 @@ struct SpawnJob {
     initial_input: Option<String>,
     plan_task_id: Option<i64>,
     bot_task_id: Option<String>,
+    bot: Option<store::bots::Bot>,
+    bot_ticket: Option<String>,
     bot_reservation_trusted: bool,
 }
 
@@ -59,8 +61,8 @@ struct DelegateJob {
 }
 
 enum SpawnWork {
-    Agent(SpawnJob),
-    Delegate(DelegateJob),
+    Agent(Box<SpawnJob>),
+    Delegate(Box<DelegateJob>),
 }
 
 fn spawn_queue() -> &'static std::sync::mpsc::SyncSender<SpawnWork> {
@@ -86,8 +88,8 @@ fn spawn_queue() -> &'static std::sync::mpsc::SyncSender<SpawnWork> {
                     // queue-full failure.
                     let result =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
-                            SpawnWork::Agent(job) => run_spawn_job(job),
-                            SpawnWork::Delegate(job) => run_delegate_job(job),
+                            SpawnWork::Agent(job) => run_spawn_job(*job),
+                            SpawnWork::Delegate(job) => run_delegate_job(*job),
                         }));
                     if result.is_err() {
                         warn!("spawn worker recovered from a job panic");
@@ -165,6 +167,8 @@ fn run_spawn_job(job: SpawnJob) {
         initial_input,
         plan_task_id,
         bot_task_id,
+        bot,
+        bot_ticket,
         bot_reservation_trusted,
     } = job;
     let failure = |msg| direct.send(msg);
@@ -187,6 +191,8 @@ fn run_spawn_job(job: SpawnJob) {
         initial_input,
         plan_task_id,
         bot_task_id,
+        bot,
+        bot_ticket,
         bot_reservation_trusted,
     );
 }
@@ -246,9 +252,42 @@ fn execute_spawn_job(
     initial_input: Option<String>,
     plan_task_id: Option<i64>,
     bot_task_id: Option<String>,
+    bot: Option<store::bots::Bot>,
+    bot_ticket: Option<String>,
     bot_reservation_trusted: bool,
 ) {
     let level = protocol::normalize_permission(permission.as_deref());
+    if bot.is_some() && (!bot_reservation_trusted || bot_task_id.is_none()) {
+        send_spawn_failure(
+            state,
+            send_failure,
+            board_id.as_deref(),
+            bot_task_id.as_deref(),
+            false,
+            name,
+            "bot launches require operator identity and a bot task".into(),
+        );
+        return;
+    }
+    if let Some(bot) = bot {
+        let board = board_id.as_deref().unwrap_or("main").to_string();
+        let task_id = bot_task_id.clone().expect("validated bot task id");
+        if let Err(error) = state.store.bot_action(
+            &board,
+            store::bots::BotAction::Reserve {
+                bot,
+                ticket: bot_ticket,
+                task_id,
+                run: name.clone(),
+            },
+        ) {
+            send_failure(ServerMsg::SpawnFailed {
+                name,
+                message: error.to_string(),
+            });
+            return;
+        }
+    }
     if plan_task_id.is_some() && !bot_reservation_trusted {
         send_spawn_failure(
             state,
@@ -440,6 +479,8 @@ pub(crate) fn handle_spawn_agent(
     initial_input: Option<String>,
     plan_task_id: Option<i64>,
     bot_task_id: Option<String>,
+    bot: Option<store::bots::Bot>,
+    bot_ticket: Option<String>,
     bot_reservation_trusted: bool,
 ) {
     if let Some(direct) = direct_control {
@@ -458,6 +499,8 @@ pub(crate) fn handle_spawn_agent(
             initial_input,
             plan_task_id,
             bot_task_id,
+            bot,
+            bot_ticket,
             bot_reservation_trusted,
         };
         let failure_context = (
@@ -466,7 +509,10 @@ pub(crate) fn handle_spawn_agent(
             job.bot_task_id.clone(),
             job.bot_reservation_trusted,
         );
-        if spawn_queue().try_send(SpawnWork::Agent(job)).is_err() {
+        if spawn_queue()
+            .try_send(SpawnWork::Agent(Box::new(job)))
+            .is_err()
+        {
             let (state, board_id, bot_task_id, trusted) = failure_context;
             send_spawn_failure(
                 &state,
@@ -497,6 +543,8 @@ pub(crate) fn handle_spawn_agent(
         initial_input,
         plan_task_id,
         bot_task_id,
+        bot,
+        bot_ticket,
         bot_reservation_trusted,
     );
 }
@@ -803,7 +851,10 @@ pub(crate) fn handle_delegate(
             request_id: request_id.clone(),
             bot_reservation_trusted,
         };
-        if spawn_queue().try_send(SpawnWork::Delegate(job)).is_ok() {
+        if spawn_queue()
+            .try_send(SpawnWork::Delegate(Box::new(job)))
+            .is_ok()
+        {
             return;
         }
         // Correctness beats nonblocking behavior in the rare full-queue case:

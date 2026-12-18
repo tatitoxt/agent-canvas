@@ -12,6 +12,15 @@ async function boot(page: import("@playwright/test").Page) {
 }
 test("Scout drafts a supervised task, remembers edits and links a single run", async ({page},info)=>{
   await page.addInitScript(()=>Object.defineProperty(Crypto.prototype,"randomUUID",{value:undefined}));
+  let reserveFrames=0, atomicLaunchFrames=0;
+  page.on("websocket",ws=>ws.on("framesent",({payload})=>{
+    if(typeof payload!=="string") return;
+    try {
+      const msg=JSON.parse(payload);
+      if(msg.cmd==="bots" && msg.action?.kind==="reserve") reserveFrames++;
+      if(msg.cmd==="spawn_agent" && msg.bot?.id && msg.bot_task_id) atomicLaunchFrames++;
+    } catch { /* PTY and non-JSON frames share the socket. */ }
+  }));
   await boot(page);
   const bin=resolve(stack().home,"bin","amp");
   const old=readFileSync(bin);
@@ -50,6 +59,8 @@ exec cat
     await expect(page.locator(".react-flow__node-agent")).toHaveCount(0);
     await task.getByRole("button",{name:"Start",exact:true}).click();
     await expect(task.getByRole("log")).toContainText("Received the review context",{timeout:15000});
+    expect(atomicLaunchFrames).toBe(1);
+    expect(reserveFrames).toBe(0);
     await task.screenshot({path:info.outputPath("task.png")});
     await page.reload();
     await open();

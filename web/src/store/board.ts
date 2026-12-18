@@ -3,6 +3,7 @@ import { taskOutput } from "./taskOutput";
 import { create } from "zustand";
 import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
 import { createDexSlice } from "./board-dex";
+import type { Bot } from "./bots";
 import type { AcpPermissionKind, AcpPermissionRequest, CoordinatorInputResult, CoordinatorInputStatus, DirtyPath, GitShipTarget, SessionDescriptor, SnapshotMemoryCard, SnapshotPlanTask } from "../daemon/client";
 import { isTauri } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
@@ -805,6 +806,8 @@ export type BoardState = {
   acpPermissionBridgeSupported: boolean;
   /** Whether the connected daemon can validate, pin and claim Plan task launches. */
   planTaskLaunchSupported: boolean;
+  /** Whether bot reservation and process launch are one daemon-owned operation. */
+  botAtomicLaunchSupported: boolean;
   /** Whether the connected daemon can apply operator dependency-edge edits. */
   planTaskDependencyEditSupported: boolean;
   /** Whether dependency replacement rejects saves based on a stale edge baseline. */
@@ -1012,7 +1015,7 @@ export type BoardState = {
   reviewAgentId: string | null;
   setReviewAgent: (agentId: string) => void;
   openReview: (agentId?: string) => void;
-  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string, planTaskId?: number) => boolean;
+  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string, planTaskId?: number, botLaunch?: { bot: Bot; ticket?: string }) => boolean;
   resumeAgent: (agentId: string) => void;
   freshAgentSession: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
@@ -1476,6 +1479,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   acpPermissionBridgeSupported: false,
   agentThreadsSupported: false,
   planTaskLaunchSupported: false,
+  botAtomicLaunchSupported: false,
   planTaskDependencyEditSupported: false,
   planTaskDependencyCasSupported: false,
   // Don't allow create actions in the brief render before the initial daemon
@@ -1716,12 +1720,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     get().openPanelNode("review");
   },
 
-  spawn: (name, command, workspaceId, permission, accountId, initialInput, baseRef, botTaskId, planTaskId) => {
+  spawn: (name, command, workspaceId, permission, accountId, initialInput, baseRef, botTaskId, planTaskId, botLaunch) => {
     if (!daemon.client) {
       get().notify("daemon offline — can't spawn; reconnect and try again");
       return false;
     }
-    if (!daemon.client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput, baseRef, botTaskId, planTaskId)) return false;
+    if (!daemon.client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput, baseRef, botTaskId, planTaskId, botLaunch)) return false;
     const acct = accountId ? get().accounts[accountId] : null;
     if (acct) pendingAccts.set(name, acct.label);
     else pendingAccts.delete(name);

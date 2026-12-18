@@ -150,6 +150,14 @@ pub enum ClientMsg {
         /// it only to correlate the run; it is never a capability by itself.
         #[serde(default)]
         bot_task_id: Option<String>,
+        /// Operator-trusted bot profile for atomic reservation+launch. New
+        /// clients send this instead of exposing a client-disconnect gap
+        /// between the legacy reserve RPC and the spawn frame.
+        #[serde(default)]
+        bot: Option<crate::store::bots::Bot>,
+        /// Consumed reminder ticket belonging to the atomic bot launch.
+        #[serde(default)]
+        bot_ticket: Option<String>,
         /// Ready Plan-DAG task this new agent should claim once its identity
         /// and worktree exist. Operator-only; the daemon derives the task
         /// brief and assignment instead of trusting client prompt text.

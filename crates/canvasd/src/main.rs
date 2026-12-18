@@ -2790,6 +2790,8 @@ fn handle_client_msg_scoped(
             account_id,
             initial_input,
             bot_task_id,
+            bot,
+            bot_ticket,
             plan_task_id,
         } => handlers::agents::handle_spawn_agent(
             state,
@@ -2806,6 +2808,8 @@ fn handle_client_msg_scoped(
             initial_input,
             plan_task_id,
             bot_task_id,
+            bot,
+            bot_ticket,
             matches!(principal, ClientPrincipal::Operator),
         ),
         ClientMsg::ResumeAgent { agent_id } => {

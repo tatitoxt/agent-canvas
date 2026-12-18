@@ -3021,6 +3021,227 @@ async fn trusted_bot_spawn_failure_is_recorded_without_leaking_success() {
 }
 
 #[tokio::test]
+async fn atomic_bot_launch_reserves_inside_spawn_without_orphan_gap() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let snapshot = next_ctrl(&mut operator, Duration::from_secs(3))
+        .await
+        .expect("operator should receive a snapshot");
+    assert!(
+        snapshot["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == "bot_atomic_launch"),
+        "daemon should advertise atomic bot launches: {snapshot:?}"
+    );
+    let bot = json!({
+        "id":"acfc8865-1c15-49db-aa06-cbf7f4460301",
+        "name":"Atomic Scout",
+        "workspace":"",
+        "cli":"claude",
+        "instructions":"inspect the repository",
+        "memory":"",
+        "paused":false,
+        "minutes":0,
+        "avatar":"",
+        "memory_off":false
+    });
+    operator
+        .send(Message::Text(
+            json!({"cmd":"bots","board":"main","request_id":"save-atomic-scout","action":{"kind":"save","bot":bot}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+        m["type"] == "bots" && m["request_id"] == "save-atomic-scout"
+    })
+    .await;
+    assert!(answer
+        .iter()
+        .any(|m| m["type"] == "bots" && m["error"].is_null()));
+
+    let launch = json!({
+        "cmd":"spawn_agent",
+        "name":"Task atomic-scout",
+        "command":"bash",
+        "cwd":".",
+        "permission":"supervised",
+        "board_id":"main",
+        "bot_task_id":"panel-task-atomic-scout",
+        "bot":bot,
+        "bot_ticket":null
+    });
+    operator
+        .send(Message::Text(launch.to_string().into()))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "Task atomic-scout"
+    })
+    .await;
+    let spawned = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["name"] == "Task atomic-scout")
+        .expect("atomic bot launch should spawn without a separate reserve RPC");
+    assert_eq!(spawned["private"], true);
+
+    async fn atomic_runs(
+        operator: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        request_id: &str,
+    ) -> Vec<Value> {
+        operator
+            .send(Message::Text(
+                json!({"cmd":"bots","board":"main","request_id":request_id,"action":{"kind":"list"}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let answer = collect_until(operator, Duration::from_secs(4), |m| {
+            m["type"] == "bots" && m["request_id"] == request_id
+        })
+        .await;
+        answer
+            .iter()
+            .find(|m| m["type"] == "bots" && m["request_id"] == request_id)
+            .expect("bot list should answer")["data"]["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|run| run["task_id"] == "panel-task-atomic-scout")
+            .cloned()
+            .collect()
+    }
+
+    let runs = atomic_runs(&mut operator, "list-atomic-started").await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["state"], "started", "{runs:?}");
+    assert!(runs[0]["agent_id"].is_string(), "{runs:?}");
+    assert_eq!(runs[0]["origin"], "manual", "{runs:?}");
+
+    // A duplicate atomic frame fails before creating another execution row and
+    // must not misclassify the live execution as the duplicate's spawn failure.
+    operator
+        .send(Message::Text(launch.to_string().into()))
+        .await
+        .unwrap();
+    let failure = collect_until(&mut operator, Duration::from_secs(5), |m| {
+        m["type"] == "spawn_failed" && m["name"] == "Task atomic-scout"
+    })
+    .await;
+    assert!(
+        failure.iter().any(|m| m["type"] == "spawn_failed"),
+        "duplicate atomic launch should fail before launch: {failure:?}"
+    );
+    let runs = atomic_runs(&mut operator, "list-atomic-after-duplicate").await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["state"], "started", "{runs:?}");
+    assert!(runs[0]["agent_id"].is_string(), "{runs:?}");
+}
+
+#[tokio::test]
+async fn atomic_bot_launch_failure_closes_its_own_reservation() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+    let bot = json!({
+        "id":"8b792c28-7bd8-46b4-a559-edbf8f1e0302",
+        "name":"Atomic Failure Scout",
+        "workspace":"",
+        "cli":"claude",
+        "instructions":"inspect the repository",
+        "memory":"",
+        "paused":false,
+        "minutes":0,
+        "avatar":"",
+        "memory_off":false
+    });
+    operator
+        .send(Message::Text(
+            json!({"cmd":"bots","board":"main","request_id":"save-atomic-failure-scout","action":{"kind":"save","bot":bot}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+        m["type"] == "bots" && m["request_id"] == "save-atomic-failure-scout"
+    })
+    .await;
+    assert!(answer
+        .iter()
+        .any(|m| m["type"] == "bots" && m["error"].is_null()));
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"Task atomic-failure-scout",
+                "command":"bash",
+                "cwd":".",
+                "workspace_id":"deleted-workspace",
+                "permission":"supervised",
+                "board_id":"main",
+                "bot_task_id":"panel-task-atomic-failure-scout",
+                "bot":bot,
+                "bot_ticket":null
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let failure = collect_until(&mut operator, Duration::from_secs(5), |m| {
+        m["type"] == "spawn_failed" && m["name"] == "Task atomic-failure-scout"
+    })
+    .await;
+    assert!(
+        failure.iter().any(|m| m["type"] == "spawn_failed"),
+        "missing workspace should fail before launch: {failure:?}"
+    );
+
+    operator
+        .send(Message::Text(
+            json!({"cmd":"bots","board":"main","request_id":"list-atomic-failure","action":{"kind":"list"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+        m["type"] == "bots" && m["request_id"] == "list-atomic-failure"
+    })
+    .await;
+    let runs = answer
+        .iter()
+        .find(|m| m["type"] == "bots" && m["request_id"] == "list-atomic-failure")
+        .expect("bot list should answer")["data"]["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|run| run["task_id"] == "panel-task-atomic-failure-scout")
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["state"], "spawn_failed", "{runs:?}");
+    assert!(runs[0]["agent_id"].is_null(), "{runs:?}");
+    assert!(runs[0]["finished_at"].is_string(), "{runs:?}");
+    assert!(
+        !runs[0]["error"].as_str().unwrap_or_default().is_empty(),
+        "{runs:?}"
+    );
+}
+
+#[tokio::test]
 async fn agent_spawn_cannot_claim_daemon_bot_reservation() {
     // Bots only accept real provider names. Give the daemon a harmless
     // `claude` shim that execs bash so the legacy profile match is exact

@@ -31,6 +31,7 @@ export function TaskWindow({ id }: { id: string }) {
   const workspaces = useBoard(s => s.workspaces);
   const choices = Object.values(workspaces).filter(w => (w.board_id ?? "main") === board);
   const ready = useBoard(s => s.connected && !s.snapshotPending);
+  const atomicBotLaunch = useBoard(s => s.botAtomicLaunchSupported);
   const agent = useBoard(s => {
     if (task.agentId) return s.agents[task.agentId];
     if (!task.run) return undefined;
@@ -107,7 +108,12 @@ export function TaskWindow({ id }: { id: string }) {
       setNotice("Could not save task. Check storage before starting.");
       return;
     }
-    if (task.bot) {
+    const atomicBot = task.bot && atomicBotLaunch
+      ? { bot: task.bot, ticket: task.ticket }
+      : undefined;
+    if (task.bot && !atomicBot) {
+      // Compatibility path for older daemons. New daemons reserve inside the
+      // spawn worker so a client disconnect cannot strand this pre-launch row.
       try {
         const client = getDaemonClient();
         if (!client) throw new Error("Reconnect before starting.");
@@ -123,8 +129,15 @@ export function TaskWindow({ id }: { id: string }) {
         return;
       }
     }
-    if (!s.spawn(run, taskCommand(task), task.workspace || undefined, task.permission, undefined, taskPrompt(task), task.baseRef || undefined, task.bot ? id : undefined)) {
+    if (!s.spawn(run, taskCommand(task), task.workspace || undefined, task.permission, undefined, taskPrompt(task), task.baseRef || undefined, task.bot ? id : undefined, undefined, atomicBot)) {
       if (task.bot) {
+        if (atomicBot) {
+          // The atomic frame was never accepted by this transport, so no
+          // reservation exists yet; restoring the draft cannot strand work.
+          save(id, task);
+          setNotice("Could not start. Reconnect and try again.");
+          return;
+        }
         const release = await releaseBotRun(board, id, task.bot.id, run, task.ticket);
         if (release.released) {
           const live = useBoard.getState();

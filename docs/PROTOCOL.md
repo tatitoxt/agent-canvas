@@ -73,7 +73,7 @@ keep a connection alive. Mint and revoke via `POST /api/tokens` and
 
 | cmd                 | Fields                                              | Effect |
 |---------------------|-----------------------------------------------------|--------|
-| `spawn_agent`       | `name`, `command`, `cwd`, `workspace_id?`, `permission?`, `board_id?`, `account_id?`, `initial_input?`, `plan_task_id?` | New worktree + PTY. `permission`: `supervised` (default) \| `auto_accept` \| `auto` \| `full`. `initial_input` is typed a few seconds after spawn (Enter appended). Operator-only `plan_task_id` validates a ready `todo` task, pins the spawn to its board/workspace scope, derives a `canvasctl` launch prompt from SQLite (with `initial_input` appended as extra operator instructions), and claims the task for the spawned agent as soon as registration succeeds; chain fallbacks move that assignment to the replacement agent, while a startup death with no live fallback returns the task to `todo` unassigned. Clients should send this field only when the snapshot advertises `plan_task_launch`. |
+| `spawn_agent`       | `name`, `command`, `cwd`, `workspace_id?`, `permission?`, `board_id?`, `account_id?`, `initial_input?`, `plan_task_id?`, `bot_task_id?`, `bot?`, `bot_ticket?` | New worktree + PTY. `permission`: `supervised` (default) \| `auto_accept` \| `auto` \| `full`. `initial_input` is typed a few seconds after spawn (Enter appended). Operator-only `plan_task_id` validates a ready `todo` task, pins the spawn to its board/workspace scope, derives a `canvasctl` launch prompt from SQLite (with `initial_input` appended as extra operator instructions), and claims the task for the spawned agent as soon as registration succeeds; chain fallbacks move that assignment to the replacement agent, while a startup death with no live fallback returns the task to `todo` unassigned. Clients should send this field only when the snapshot advertises `plan_task_launch`. Operator-only atomic bot launches send `bot`/`bot_ticket` with `bot_task_id` when the snapshot advertises `bot_atomic_launch`; the daemon reserves inside the spawn worker instead of relying on a separate client RPC. |
 | `pty_input`         | `agent_id`, `data` (base64)                          | Bytes → PTY. In `supervised` mode the payload is stashed until `approve_input`. |
 | `pty_resize`        | `agent_id`, `cols`, `rows`                           | Real `TIOCSWINSZ`. |
 | `kill_agent`        | `agent_id`                                           | Terminate the child. |
@@ -116,16 +116,26 @@ and frozen into each run snapshot, so editing a bot does not rewrite the audit
 of work already launched. Bot instructions and memory are prompt context, not
 credentials; connector access remains mediated by explicit grants.
 
-`reserve` is transactional before process launch. Schema v32 stores each
-execution with a server-generated `execution_id`, the panel/task correlation
-`task_id`, opaque `run`, frozen profile, `origin` (`manual` or `reminder`),
-`dedupe_key`, lifecycle `state`, optional `agent_id`, `thread_id`, timestamps
-and transport `error`. The panel task id is a dedupe/correlation key, not the
-execution identity. Only one `reserved` or `started` row may exist for a task
-or run name, while terminal rows remain as audit history and do not block a
-later retry. A trusted spawn that names a bot task fails closed when no
-matching execution can be linked; it never continues as an unregistered bot
-process.
+`reserve` is transactional before process launch. Current operator clients do
+not send it as a separate pre-launch RPC when `bot_atomic_launch` is
+advertised: they include the frozen bot profile, reminder ticket and
+`bot_task_id` directly in `spawn_agent`, and the daemon/native orchestrator
+performs the same reserve validation inside the spawn worker immediately
+before launch setup. This closes the client-disconnect gap that could strand a
+reservation for work nobody started. The legacy `reserve` + spawn sequence
+remains accepted for older clients.
+
+Schema v32 stores each execution with a server-generated `execution_id`, the
+panel/task correlation `task_id`, opaque `run`, frozen profile, `origin`
+(`manual` or `reminder`), `dedupe_key`, lifecycle `state`, optional `agent_id`,
+`thread_id`, timestamps and transport `error`. The panel task id is a
+dedupe/correlation key, not the execution identity. Only one `reserved` or
+`started` row may exist for a task or run name, while terminal rows remain as
+audit history and do not block a later retry. A trusted spawn that names a bot
+task fails closed when no matching execution can be linked; it never continues
+as an unregistered bot process. If an atomic reservation itself is rejected —
+for example because the bot changed or the same task is already active — the
+spawn fails before launch without rewriting that existing execution.
 
 Lifecycle states are transport truth, not success verdicts:
 
