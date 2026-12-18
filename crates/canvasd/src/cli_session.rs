@@ -212,7 +212,8 @@ pub fn prepare_session(command: &str) -> Option<PreparedSession> {
 /// startup, so an upgraded provider can begin exact restoration later.
 pub fn acp_restore_session_id(session: Option<&SessionDescriptor>) -> Option<String> {
     let session = session?;
-    if session.adapter_version != 1
+    if session.provider != "acp"
+        || session.adapter_version != 1
         || !matches!(
             session.strategy.as_str(),
             "acp-v1" | "acp-v1-restore" | "acp-v1-no-restore"
@@ -431,6 +432,11 @@ mod tests {
             Some("opaque-provider-session")
         );
         assert_eq!(descriptor.capabilities().restore, RestoreConfidence::None);
+        assert!(resume_session_command("acp:codex-acp", Some(&descriptor)).is_none());
+
+        descriptor.strategy = "acp-v1-restore".into();
+        descriptor.provider = "codex".into();
+        assert_eq!(acp_restore_session_id(Some(&descriptor)), None);
         assert!(resume_session_command("acp:codex-acp", Some(&descriptor)).is_none());
     }
 
