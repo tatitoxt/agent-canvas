@@ -936,6 +936,7 @@ fn cleanup_unregistered_agent(state: &Arc<AppState>, id: &str) {
         warn!(agent_id = id, error = %e, "failed to stop agent after registration error");
     }
     let _ = state.store.agent_status(id, "exited");
+    let _ = state.store.bot_run_launch_aborted(id);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1178,15 +1179,21 @@ fn spawn_agent_inner(
             // without this check the UI reports the process as ordinary
             // "done". If a fallback is already running, let its own exit
             // decide whether the chain ultimately failed.
+            let mut startup_error = None;
             if !fallback_started {
                 if let Some(output) = agents3.scrollback(&id) {
-                    if let Some(message) = shell_startup_failure(&output) {
+                    if let Some(message) = canvasd::agent::shell_startup_failure(&output) {
+                        startup_error = Some(message.clone());
                         let _ = ev2.send(Event::Control(ServerMsg::Error {
                             agent_id: Some(id.clone()),
                             message,
                         }));
                     }
                 }
+            }
+            let replacement_live = agents3.is_alive(&id);
+            if !replacement_live {
+                let _ = store2.bot_run_agent_exited(&id, startup_error.as_deref());
             }
             let _ = store2.agent_status(&id, "exited");
             // Held input keyed to a dead agent can never be approved —
@@ -1568,6 +1575,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         true,
     )?;
     canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
+    let _ = state.store.bot_run_agent_restarted(&id);
     // A reused id keeps stale match-edge state: clear every `*:{id}` flag
     // so a trigger printed by the new process can fire again.
     {
@@ -1608,29 +1616,6 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         source: crate::protocol::StatusSource::Process,
     }));
     Ok(())
-}
-
-fn shell_startup_failure(output: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(output);
-    let failure = text.lines().rev().find(|line| {
-        let line = line.trim().to_ascii_lowercase();
-        // Bash reports a missing program at the launch `exec` boundary. Do
-        // not classify arbitrary command-not-found or missing-file output in
-        // the interactive CLI transcript as a failed agent startup.
-        (line.contains("exec:")
-            && (line.contains(": not found")
-                || line.contains("no such file or directory")
-                || line.contains("cannot execute")))
-            || line.contains("is not recognized as an internal or external command")
-    })?;
-    let detail = failure
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(200)
-        .collect::<String>();
-    Some(format!(
-        "Agent failed to start: {detail}. Check that the selected CLI is installed and available on PATH."
-    ))
 }
 
 /// Which scope a presented credential may exercise. The per-launch token is

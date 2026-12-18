@@ -208,6 +208,28 @@ pub(crate) fn handle_set_permission(
     });
 }
 
+fn send_spawn_failure(
+    state: &Arc<AppState>,
+    send_failure: &dyn Fn(ServerMsg),
+    board_id: Option<&str>,
+    bot_task_id: Option<&str>,
+    bot_reservation_trusted: bool,
+    name: String,
+    message: String,
+) {
+    if bot_reservation_trusted {
+        if let Some(task_id) = bot_task_id {
+            if let Err(error) = state
+                .store
+                .bot_run_spawn_failed(board_id, task_id, &name, &message)
+            {
+                warn!(%error, "failed to record bot spawn failure");
+            }
+        }
+    }
+    send_failure(ServerMsg::SpawnFailed { name, message });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_spawn_job(
     state: &Arc<AppState>,
@@ -228,10 +250,15 @@ fn execute_spawn_job(
 ) {
     let level = protocol::normalize_permission(permission.as_deref());
     if plan_task_id.is_some() && !bot_reservation_trusted {
-        send_failure(ServerMsg::SpawnFailed {
+        send_spawn_failure(
+            state,
+            send_failure,
+            board_id.as_deref(),
+            bot_task_id.as_deref(),
+            bot_reservation_trusted,
             name,
-            message: "plan task launches require operator identity".into(),
-        });
+            "plan task launches require operator identity".into(),
+        );
         return;
     }
     let mut workspace_id = workspace_id;
@@ -252,7 +279,15 @@ fn execute_spawn_job(
                 Some(launch.task)
             }
             Err(message) => {
-                send_failure(ServerMsg::SpawnFailed { name, message });
+                send_spawn_failure(
+                    state,
+                    send_failure,
+                    board_id.as_deref(),
+                    bot_task_id.as_deref(),
+                    bot_reservation_trusted,
+                    name,
+                    message,
+                );
                 return;
             }
         }
@@ -269,10 +304,15 @@ fn execute_spawn_job(
     {
         Ok(value) => value,
         Err(err) => {
-            send_failure(ServerMsg::SpawnFailed {
+            send_spawn_failure(
+                state,
+                send_failure,
+                board_id.as_deref(),
+                bot_task_id.as_deref(),
+                bot_reservation_trusted,
                 name,
-                message: err.to_string(),
-            });
+                err.to_string(),
+            );
             return;
         }
     };
@@ -308,10 +348,15 @@ fn execute_spawn_job(
                         id.clone(),
                         "forget".into(),
                     );
-                    send_failure(ServerMsg::SpawnFailed {
+                    send_spawn_failure(
+                        state,
+                        send_failure,
+                        board_id.as_deref(),
+                        bot_task_id.as_deref(),
+                        bot_reservation_trusted,
                         name,
-                        message: format!("plan task #{} could not be assigned: {error}", task.id),
-                    });
+                        format!("plan task #{} could not be assigned: {error}", task.id),
+                    );
                     return;
                 }
             }
@@ -367,10 +412,15 @@ fn execute_spawn_job(
                 }
             }
         }
-        Err(e) => send_failure(ServerMsg::SpawnFailed {
+        Err(e) => send_spawn_failure(
+            state,
+            send_failure,
+            board_id.as_deref(),
+            bot_task_id.as_deref(),
+            bot_reservation_trusted,
             name,
-            message: e.to_string(),
-        }),
+            e.to_string(),
+        ),
     }
 }
 
@@ -410,11 +460,23 @@ pub(crate) fn handle_spawn_agent(
             bot_task_id,
             bot_reservation_trusted,
         };
+        let failure_context = (
+            job.state.clone(),
+            job.board_id.clone(),
+            job.bot_task_id.clone(),
+            job.bot_reservation_trusted,
+        );
         if spawn_queue().try_send(SpawnWork::Agent(job)).is_err() {
-            direct.send(ServerMsg::SpawnFailed {
-                name: failure_name,
-                message: "spawn queue is busy; retry in a moment".into(),
-            });
+            let (state, board_id, bot_task_id, trusted) = failure_context;
+            send_spawn_failure(
+                &state,
+                &|message| direct.send(message),
+                board_id.as_deref(),
+                bot_task_id.as_deref(),
+                trusted,
+                failure_name,
+                "spawn queue is busy; retry in a moment".into(),
+            );
         }
         return;
     }
@@ -505,6 +567,7 @@ pub(crate) fn handle_resume_agent(
     ) {
         Ok((id, board, ready)) => {
             canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
+            let _ = state.store.bot_run_agent_restarted(&id);
             let _ = ready.send(());
             let worktree = state
                 .agents

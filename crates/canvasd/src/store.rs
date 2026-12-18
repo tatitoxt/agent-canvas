@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 31;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 32;
 const PENDING_RESTORE: &str = "restore-pending.db";
 
 /// Maximum durable image evidence payload. SQLite length is checked before
@@ -773,9 +773,19 @@ impl Store {
                     PRIMARY KEY(board_id,id)
                 );
                 CREATE TABLE IF NOT EXISTS bot_runs (
+                    execution_id TEXT NOT NULL,
                     board_id TEXT NOT NULL, bot_id TEXT NOT NULL, task_id TEXT NOT NULL,
                     run TEXT NOT NULL, agent_id TEXT, profile TEXT, created TEXT NOT NULL DEFAULT(datetime('now')),
-                    PRIMARY KEY(board_id,task_id), UNIQUE(board_id,run)
+                    origin TEXT NOT NULL DEFAULT 'manual'
+                        CHECK(origin IN ('manual','reminder')),
+                    dedupe_key TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'reserved'
+                        CHECK(state IN ('reserved','started','ended','spawn_failed','released','interrupted')),
+                    started_at TEXT,
+                    finished_at TEXT,
+                    error TEXT,
+                    thread_id TEXT,
+                    PRIMARY KEY(board_id,execution_id)
                 );
                 CREATE TABLE IF NOT EXISTS connectors (
                     id TEXT PRIMARY KEY,
@@ -991,6 +1001,55 @@ impl Store {
                  FROM agents a
                  LEFT JOIN agent_sessions s ON s.agent_id = a.id",
                 [],
+            )?;
+            // v31 → v32: bot reservations become durable execution rows. The
+            // panel task id remains a dedupe/correlation key, but each launch
+            // gets its own execution id so released/interrupted work can be
+            // retried without deleting audit history.
+            let has_bot_execution_id: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='execution_id')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_bot_execution_id {
+                migration.execute_batch(
+                    "CREATE TABLE bot_runs_v32 (
+                        execution_id TEXT NOT NULL,
+                        board_id TEXT NOT NULL, bot_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                        run TEXT NOT NULL, agent_id TEXT, profile TEXT, created TEXT NOT NULL DEFAULT(datetime('now')),
+                        origin TEXT NOT NULL DEFAULT 'manual'
+                            CHECK(origin IN ('manual','reminder')),
+                        dedupe_key TEXT NOT NULL DEFAULT '',
+                        state TEXT NOT NULL DEFAULT 'reserved'
+                            CHECK(state IN ('reserved','started','ended','spawn_failed','released','interrupted')),
+                        started_at TEXT,
+                        finished_at TEXT,
+                        error TEXT,
+                        thread_id TEXT,
+                        PRIMARY KEY(board_id,execution_id)
+                    );
+                    INSERT INTO bot_runs_v32
+                     (execution_id,board_id,bot_id,task_id,run,agent_id,profile,created,origin,dedupe_key,state,started_at,thread_id)
+                     SELECT task_id,board_id,bot_id,task_id,run,agent_id,profile,created,
+                            'manual',task_id,
+                            CASE
+                              WHEN agent_id IS NULL THEN 'reserved'
+                              WHEN EXISTS (SELECT 1 FROM agents a WHERE a.id=bot_runs.agent_id AND a.status != 'exited') THEN 'started'
+                              ELSE 'ended'
+                            END,
+                            CASE WHEN agent_id IS NULL THEN NULL ELSE created END,
+                            (SELECT t.thread_id FROM agent_threads t WHERE t.agent_id=bot_runs.agent_id AND t.state='active' ORDER BY t.created_at DESC,t.thread_id DESC LIMIT 1)
+                     FROM bot_runs;
+                    DROP TABLE bot_runs;
+                    ALTER TABLE bot_runs_v32 RENAME TO bot_runs;
+                    ",
+                )?;
+            }
+            migration.execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS bot_runs_active_task_unique
+                  ON bot_runs(board_id,task_id) WHERE state IN ('reserved','started');
+                 CREATE UNIQUE INDEX IF NOT EXISTS bot_runs_active_run_unique
+                  ON bot_runs(board_id,run) WHERE state IN ('reserved','started');",
             )?;
             migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             migration.commit()?;
@@ -1386,6 +1445,9 @@ impl Store {
                  UPDATE loops SET enabled = 0;
                  UPDATE agents SET status = 'exited', exited_at = COALESCE(exited_at, datetime('now'))
                    WHERE status != 'exited';
+                 UPDATE bot_runs SET state='interrupted', error='snapshot restored before this run completed'
+                   WHERE state IN ('reserved','started');
+                 UPDATE bot_reminders SET due=datetime('now','+' || minutes || ' minutes');
                  UPDATE delegations SET state = 'failed', resolved_at = datetime('now')
                    WHERE state = 'delegated';
                  UPDATE tokens SET revoked = 1;",
@@ -1719,6 +1781,28 @@ impl Store {
                 "database snapshot schema {schema_version} has invalid thread event columns"
             );
         }
+        if schema_version >= 32 {
+            let bot_run_columns_valid: bool = conn.query_row(
+                "SELECT COUNT(*) = 15 AND SUM(
+                    (name IN ('execution_id','board_id') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk > 0) OR
+                    (name IN ('bot_id','task_id','run','created','origin','dedupe_key','state') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk = 0) OR
+                    (name IN ('agent_id','profile','started_at','finished_at','error','thread_id') AND upper(type) = 'TEXT' AND [notnull] = 0 AND pk = 0)
+                 ) = 15
+                 FROM pragma_table_info('bot_runs')",
+                [],
+                |row| row.get(0),
+            )?;
+            let bot_run_indexes_valid: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'bot_runs_active_task_unique')
+                   AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'bot_runs_active_run_unique')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                bot_run_columns_valid && bot_run_indexes_valid,
+                "database snapshot schema {schema_version} has invalid bot run columns or indexes"
+            );
+        }
         if schema_version >= 20 {
             let receipt_columns_valid: bool = conn.query_row(
                 "SELECT COUNT(*) = 4 AND SUM(upper(type) = 'TEXT' AND [notnull] = 1 AND (
@@ -1747,6 +1831,10 @@ impl Store {
             ("accounts", "SELECT COUNT(*) FROM accounts"),
             ("automations", "SELECT COUNT(*) FROM automations"),
             ("loops", "SELECT COUNT(*) FROM loops"),
+            ("local_bots", "SELECT COUNT(*) FROM local_bots"),
+            ("bot_runs", "SELECT COUNT(*) FROM bot_runs"),
+            ("bot_reminders", "SELECT COUNT(*) FROM bot_reminders"),
+            ("automation_ticks", "SELECT COUNT(*) FROM automation_ticks"),
             ("memory_cards", "SELECT COUNT(*) FROM memory_cards"),
             ("connectors", "SELECT COUNT(*) FROM connectors"),
             ("connector_grants", "SELECT COUNT(*) FROM connector_grants"),
@@ -2159,22 +2247,42 @@ impl Store {
         if name.starts_with("Task ") && permission == "supervised" {
             if let Some(task_id) = bot_task_id.filter(|_| allow_bot_linkage) {
                 // New clients carry the reservation identity through spawn and
-                // fallback. The exact task id is unique while reserved, so a
-                // fallback replacement may relink the row from the provider
-                // process that died before launch.
-                tx.execute(
-                    "UPDATE bot_runs SET agent_id=?1
-                     WHERE board_id=COALESCE(?2,'main') AND task_id=?3 AND run=?4
-                     AND created BETWEEN datetime('now','-5 minutes') AND datetime('now')",
+                // fallback. Prefer an unlinked reserved/interrupted execution;
+                // only when none exists may a fallback replacement adopt the
+                // latest started/ended row. That ordering keeps a valid retry
+                // from rewriting the prior execution or violating the active
+                // task uniqueness index.
+                let linked = tx.execute(
+                    "UPDATE bot_runs SET agent_id=?1,state='started',
+                        started_at=COALESCE(started_at,datetime('now')),finished_at=NULL,error=NULL,
+                        thread_id='thread-' || ?1
+                     WHERE execution_id=(
+                       SELECT execution_id FROM bot_runs
+                       WHERE board_id=COALESCE(?2,'main') AND task_id=?3 AND run=?4
+                         AND state IN ('reserved','started','interrupted','ended')
+                       ORDER BY CASE
+                         WHEN state IN ('reserved','interrupted') THEN 0
+                         WHEN state = 'started' THEN 1
+                         ELSE 2
+                       END, created DESC, rowid DESC
+                       LIMIT 1
+                     )",
                     (id, board_id, task_id, name),
                 )?;
+                anyhow::ensure!(
+                    linked == 1,
+                    "bot execution reservation is unavailable or already closed"
+                );
             } else if allow_bot_linkage {
                 // Legacy clients only send the run name. Keep the stricter
                 // profile match so an unrelated terminal cannot claim a
                 // reservation by reusing that name.
                 tx.execute(
-                    "UPDATE bot_runs SET agent_id=?1
+                    "UPDATE bot_runs SET agent_id=?1,state='started',
+                        started_at=COALESCE(started_at,datetime('now')),finished_at=NULL,error=NULL,
+                        thread_id='thread-' || ?1
                      WHERE board_id=COALESCE(?2,'main') AND run=?3 AND agent_id IS NULL
+                     AND state IN ('reserved','interrupted')
                      AND created BETWEEN datetime('now','-5 minutes') AND datetime('now')
                      AND EXISTS (SELECT 1 FROM local_bots b
                        WHERE b.board_id=bot_runs.board_id AND b.id=bot_runs.bot_id
@@ -2217,6 +2325,69 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(n > 0)
+    }
+
+    /// Mark the durable bot execution attached to this agent as transport-ended.
+    /// This is deliberately not a success verdict: CLI exit alone cannot prove
+    /// the task succeeded, so the run remains reviewable instead of retryable.
+    pub fn bot_run_agent_exited(&self, agent_id: &str, error: Option<&str>) -> Result<usize> {
+        let bounded = error.map(|error| error.trim().chars().take(240).collect::<String>());
+        Ok(self.conn.lock().unwrap().execute(
+            "UPDATE bot_runs SET state='ended', finished_at=datetime('now'),
+                error=COALESCE(?2,error)
+             WHERE agent_id=?1 AND state='started'",
+            (agent_id, bounded),
+        )?)
+    }
+
+    /// Reactivate the same durable execution when the operator explicitly
+    /// respawns/resumes its agent. Fresh provider sessions intentionally do
+    /// not call this: they are a new conversation, not continuation of the run.
+    pub fn bot_run_agent_restarted(&self, agent_id: &str) -> Result<usize> {
+        Ok(self.conn.lock().unwrap().execute(
+            "UPDATE bot_runs SET state='started', started_at=COALESCE(started_at,datetime('now')),
+                finished_at=NULL, error=NULL
+             WHERE execution_id=(
+               SELECT execution_id FROM bot_runs
+               WHERE agent_id=?1 AND state IN ('interrupted','ended')
+               ORDER BY created DESC,rowid DESC LIMIT 1
+             )",
+            [agent_id],
+        )?)
+    }
+
+    /// Record a trusted operator launch failure before any agent could link
+    /// the reservation. Agent-authenticated callers must never use this path:
+    /// it mutates private bot audit state by operator-owned reservation identity.
+    pub fn bot_run_spawn_failed(
+        &self,
+        board_id: Option<&str>,
+        task_id: &str,
+        run: &str,
+        error: &str,
+    ) -> Result<usize> {
+        let mut bounded = error.trim().chars().take(240).collect::<String>();
+        if bounded.is_empty() {
+            bounded = "launch failed before agent start".into();
+        }
+        Ok(self.conn.lock().unwrap().execute(
+            "UPDATE bot_runs SET state='spawn_failed', finished_at=datetime('now'), error=?4
+             WHERE board_id=COALESCE(?1,'main') AND task_id=?2 AND run=?3
+               AND agent_id IS NULL AND state IN ('reserved','interrupted')",
+            (board_id, task_id, run, bounded),
+        )?)
+    }
+
+    /// Close a run whose process was killed because registration failed after
+    /// linking but before the spawn could be announced. The agent id stays in
+    /// the audit row because that process did exist, unlike a pre-link failure.
+    pub fn bot_run_launch_aborted(&self, agent_id: &str) -> Result<usize> {
+        Ok(self.conn.lock().unwrap().execute(
+            "UPDATE bot_runs SET state='spawn_failed', finished_at=datetime('now'),
+                error='launch failed during registration'
+             WHERE agent_id=?1 AND state='started'",
+            [agent_id],
+        )?)
     }
 
     /// Bot profile id linked to this agent's task reservation, when any.
@@ -2532,11 +2703,22 @@ impl Store {
 
     /// Every PTY dies with the daemon — on boot, mark anything not already
     /// exited as exited so stale "waiting"/"working" never replay as live.
+    /// Bot executions that were waiting for launch or running become
+    /// interrupted instead of silently looking successful; an explicit
+    /// respawn/resume can move the same execution back to started.
     pub fn mark_all_exited(&self) -> Result<()> {
-        self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE agents SET status = 'exited', exited_at = COALESCE(exited_at, datetime('now')) WHERE status != 'exited'",
             (),
         )?;
+        tx.execute(
+            "UPDATE bot_runs SET state='interrupted', error='host restarted before this run completed'
+             WHERE state IN ('reserved','started')",
+            (),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -4204,6 +4386,23 @@ mod database_restore_tests {
         assert!(error
             .to_string()
             .contains("invalid coordinator input receipt columns"));
+    }
+
+    #[test]
+    fn snapshot_validation_rejects_v32_bot_runs_without_active_run_indexes() {
+        let root = tempfile::tempdir().unwrap();
+        let original = Store::open(root.path()).unwrap();
+        let snapshot = root.path().join("broken-bot-runs.db");
+        original.backup_database(&snapshot).unwrap();
+        let conn = rusqlite::Connection::open(&snapshot).unwrap();
+        conn.execute_batch("DROP INDEX bot_runs_active_run_unique;")
+            .unwrap();
+        drop(conn);
+
+        let error = original.inspect_database_snapshot(&snapshot).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("invalid bot run columns or indexes"));
     }
 
     #[test]

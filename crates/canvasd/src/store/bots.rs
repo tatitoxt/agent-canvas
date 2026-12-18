@@ -71,11 +71,24 @@ pub enum BotAction {
 
 #[derive(Debug, Serialize, Clone)]
 pub struct BotRun {
+    pub execution_id: String,
     pub bot_id: String,
     pub task_id: String,
     pub run: String,
     pub created: String,
     pub agent_id: Option<String>,
+    /// Durable transport lifecycle for the execution. `ended` intentionally
+    /// does not mean successful; it means the owning process ended and the
+    /// result needs review before retrying.
+    pub state: String,
+    pub origin: String,
+    pub dedupe_key: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+    pub thread_id: Option<String>,
+    /// Derived live agent status retained for backwards compatibility with
+    /// existing clients. New UI should prefer `state` except while started.
     pub status: String,
     pub bot: Option<Bot>,
 }
@@ -92,7 +105,7 @@ pub struct BotData {
     pub reminders: Vec<Reminder>,
     pub bots: Vec<Bot>,
     pub runs: Vec<BotRun>,
-    /// True when a Release action removed an unlaunched reservation.
+    /// True when a Release action closed an unlaunched reservation.
     pub released: bool,
     /// True when the same Release action made its consumed reminder due again.
     pub reminder_restored: bool,
@@ -178,8 +191,10 @@ impl Store {
                 "Invalid task"
             );
             released = tx.execute(
-                "DELETE FROM bot_runs
-                 WHERE board_id=?1 AND bot_id=?2 AND task_id=?3 AND run=?4 AND agent_id IS NULL",
+                "UPDATE bot_runs SET state='spawn_failed', finished_at=datetime('now'),
+                    error='launch failed before agent start'
+                 WHERE board_id=?1 AND bot_id=?2 AND task_id=?3 AND run=?4 AND agent_id IS NULL
+                   AND state IN ('reserved','interrupted')",
                 (board, bot_id, task_id, run),
             )? == 1;
             // A send that never reached the daemon can safely make its consumed
@@ -261,7 +276,12 @@ impl Store {
                         (board, &bot.id, serde_json::to_string(&profile)?),
                     )?;
                 }
-                BotAction::Reserve { task_id, run, .. } => {
+                BotAction::Reserve {
+                    task_id,
+                    run,
+                    ticket,
+                    ..
+                } => {
                     ensure!(
                         task_id.starts_with("panel-task-")
                             && task_id.len() < 100
@@ -278,9 +298,23 @@ impl Store {
                         "Bot changed. Create a new task from Bots."
                     );
                     let count = tx.execute(
-                        "INSERT OR IGNORE INTO bot_runs(board_id,bot_id,task_id,run,profile)
-                        VALUES (?1,?2,?3,?4,?5)",
-                        (board, &bot.id, task_id, run, serde_json::to_string(bot)?),
+                        "INSERT OR IGNORE INTO bot_runs(
+                            execution_id,board_id,bot_id,task_id,run,profile,origin,dedupe_key,state
+                        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'reserved')",
+                        (
+                            uuid::Uuid::new_v4().to_string(),
+                            board,
+                            &bot.id,
+                            task_id,
+                            run,
+                            serde_json::to_string(bot)?,
+                            if ticket.is_some() {
+                                "reminder"
+                            } else {
+                                "manual"
+                            },
+                            ticket.clone().unwrap_or_else(|| task_id.clone()),
+                        ),
                     )?;
                     ensure!(count == 1, "Task already reserved or bot changed. Check history before creating a new task.");
                 }
@@ -309,19 +343,28 @@ impl Store {
             .query_map([board], |row| row.get::<_, String>(0))?
             .map(|raw| Ok(serde_json::from_str(&raw?)?))
             .collect::<Result<Vec<Bot>>>()?;
-        let runs = tx.prepare("SELECT b.bot_id,b.task_id,b.run,b.created,b.agent_id,
+        let runs = tx.prepare("SELECT b.execution_id,b.bot_id,b.task_id,b.run,b.created,b.agent_id,
+            b.state,b.origin,b.dedupe_key,b.started_at,b.finished_at,b.error,b.thread_id,
             COALESCE(a.status,CASE WHEN b.agent_id IS NULL THEN 'unconfirmed' ELSE 'unavailable' END),b.profile
             FROM bot_runs b LEFT JOIN agents a ON a.id=b.agent_id AND COALESCE(a.board_id,'main')=b.board_id
             WHERE b.board_id=?1 ORDER BY b.rowid DESC LIMIT 100")?
             .query_map([board], |row| {
-                let profile: Option<String> = row.get(6)?;
+                let profile: Option<String> = row.get(14)?;
                 Ok(BotRun {
-                    bot_id: row.get(0)?,
-                    task_id: row.get(1)?,
-                    run: row.get(2)?,
-                    created: row.get(3)?,
-                    agent_id: row.get(4)?,
-                    status: row.get(5)?,
+                    execution_id: row.get(0)?,
+                    bot_id: row.get(1)?,
+                    task_id: row.get(2)?,
+                    run: row.get(3)?,
+                    created: row.get(4)?,
+                    agent_id: row.get(5)?,
+                    state: row.get(6)?,
+                    origin: row.get(7)?,
+                    dedupe_key: row.get(8)?,
+                    started_at: row.get(9)?,
+                    finished_at: row.get(10)?,
+                    error: row.get(11)?,
+                    thread_id: row.get(12)?,
+                    status: row.get(13)?,
                     bot: profile.and_then(|raw| serde_json::from_str(&raw).ok()),
                 })
             })?
@@ -547,6 +590,361 @@ mod tests {
     }
 
     #[test]
+    fn durable_run_lifecycle_survives_release_fallback_exit_and_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "codex".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 0,
+            skin: None,
+            avatar: String::new(),
+            memory_off: false,
+        };
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        let reserve = || BotAction::Reserve {
+            ticket: None,
+            bot: bot.clone(),
+            task_id: "panel-task-life".into(),
+            run: "Task life".into(),
+        };
+        db.bot_action("main", reserve()).unwrap();
+        let first = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .remove(0);
+        assert_ne!(first.execution_id, first.task_id);
+        assert_eq!(first.state, "reserved");
+        assert_eq!(first.origin, "manual");
+        assert_eq!(first.dedupe_key, "panel-task-life");
+        assert!(first.started_at.is_none());
+
+        let release = || BotAction::Release {
+            bot_id: bot.id.clone(),
+            ticket: None,
+            task_id: "panel-task-life".into(),
+            run: "Task life".into(),
+        };
+        assert!(db.bot_action("main", release()).unwrap().released);
+        assert!(db.bot_action("main", reserve()).is_ok());
+        let runs = db.bot_action("main", BotAction::List).unwrap().runs;
+        assert_eq!(runs.len(), 2);
+        assert!(runs.iter().any(|run| run.state == "spawn_failed"
+            && run.finished_at.is_some()
+            && run.error.as_deref() == Some("launch failed before agent start")));
+
+        db.agent_spawned_with_bot_task(
+            "child-life",
+            "Task life",
+            "codex",
+            "wt",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-life"),
+            true,
+        )
+        .unwrap();
+        let started = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .into_iter()
+            .find(|run| run.state == "started")
+            .unwrap();
+        assert_eq!(started.agent_id.as_deref(), Some("child-life"));
+        assert_eq!(started.thread_id.as_deref(), Some("thread-child-life"));
+        assert!(started.started_at.is_some());
+
+        assert_eq!(db.bot_run_agent_exited("child-life", None).unwrap(), 1);
+        let ended = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .into_iter()
+            .find(|run| run.execution_id == started.execution_id)
+            .unwrap();
+        assert_eq!(ended.state, "ended");
+        assert!(ended.finished_at.is_some());
+
+        // Fallback relinks the same execution. A delayed exit from the old
+        // process must not close the run after the replacement owns it.
+        db.agent_spawned_with_bot_task(
+            "replacement-life",
+            "Task life",
+            "codex",
+            "wt2",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-life"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(db.bot_run_agent_exited("child-life", None).unwrap(), 0);
+        let fallback = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .into_iter()
+            .find(|run| run.execution_id == started.execution_id)
+            .unwrap();
+        assert_eq!(fallback.state, "started");
+        assert_eq!(fallback.agent_id.as_deref(), Some("replacement-life"));
+        assert_eq!(
+            fallback.thread_id.as_deref(),
+            Some("thread-replacement-life")
+        );
+
+        db.mark_all_exited().unwrap();
+        let interrupted = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .into_iter()
+            .find(|run| run.execution_id == started.execution_id)
+            .unwrap();
+        assert_eq!(interrupted.state, "interrupted");
+        assert_eq!(
+            interrupted.error.as_deref(),
+            Some("host restarted before this run completed")
+        );
+
+        assert_eq!(db.bot_run_agent_restarted("replacement-life").unwrap(), 1);
+        let resumed = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .into_iter()
+            .find(|run| run.execution_id == started.execution_id)
+            .unwrap();
+        assert_eq!(resumed.state, "started");
+        assert!(resumed.error.is_none());
+        assert!(resumed.finished_at.is_none());
+    }
+
+    #[test]
+    fn trusted_spawn_fails_closed_when_its_execution_reservation_is_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let error = db
+            .agent_spawned_with_bot_task(
+                "child-unreserved",
+                "Task unreserved",
+                "codex",
+                "wt",
+                None,
+                "supervised",
+                None,
+                None,
+                Some("panel-task-unreserved"),
+                true,
+            )
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("bot execution reservation is unavailable"));
+        assert!(db.agent_record("child-unreserved").unwrap().is_none());
+    }
+
+    #[test]
+    fn valid_retry_does_not_rewrite_the_prior_execution() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "codex".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 0,
+            skin: None,
+            avatar: String::new(),
+            memory_off: false,
+        };
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        let reserve = || BotAction::Reserve {
+            ticket: None,
+            bot: bot.clone(),
+            task_id: "panel-task-retry".into(),
+            run: "Task retry".into(),
+        };
+        db.bot_action("main", reserve()).unwrap();
+        db.agent_spawned_with_bot_task(
+            "child-retry-first",
+            "Task retry",
+            "codex",
+            "wt",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-retry"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            db.bot_run_agent_exited("child-retry-first", None).unwrap(),
+            1
+        );
+
+        db.bot_action("main", reserve()).unwrap();
+        db.agent_spawned_with_bot_task(
+            "child-retry-second",
+            "Task retry",
+            "codex",
+            "wt2",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-retry"),
+            true,
+        )
+        .unwrap();
+        let runs = db.bot_action("main", BotAction::List).unwrap().runs;
+        let first = runs
+            .iter()
+            .find(|run| run.agent_id.as_deref() == Some("child-retry-first"))
+            .unwrap();
+        let second = runs
+            .iter()
+            .find(|run| run.agent_id.as_deref() == Some("child-retry-second"))
+            .unwrap();
+        assert_eq!(first.state, "ended");
+        assert_eq!(second.state, "started");
+        assert_ne!(first.execution_id, second.execution_id);
+    }
+
+    #[test]
+    fn durable_runs_survive_backup_and_restore() {
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = root.path().join("bot-runs-backup.db");
+        let bot = Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "codex".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 30,
+            skin: None,
+            avatar: String::new(),
+            memory_off: false,
+        };
+        let db = Store::open(root.path()).unwrap();
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE bot_reminders SET due='2001-01-01 00:00:00'", [])
+            .unwrap();
+        db.bot_action(
+            "main",
+            BotAction::Reserve {
+                bot: bot.clone(),
+                ticket: None,
+                task_id: "panel-task-backup".into(),
+                run: "Task backup".into(),
+            },
+        )
+        .unwrap();
+        db.backup_database(&snapshot).unwrap();
+        db.bot_action(
+            "main",
+            BotAction::Release {
+                bot_id: bot.id.clone(),
+                ticket: None,
+                task_id: "panel-task-backup".into(),
+                run: "Task backup".into(),
+            },
+        )
+        .unwrap();
+        drop(db);
+
+        Store::restore_database_snapshot(root.path(), &snapshot).unwrap();
+        let restored = Store::open(root.path()).unwrap();
+        let run = restored
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .remove(0);
+        assert_eq!(run.task_id, "panel-task-backup");
+        assert_eq!(run.state, "interrupted");
+        assert_eq!(
+            run.error.as_deref(),
+            Some("snapshot restored before this run completed")
+        );
+        let due: String = restored
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT due FROM bot_reminders", [], |row| row.get(0))
+            .unwrap();
+        assert!(due.as_str() > "2001-01-01 00:00:00");
+    }
+
+    #[test]
+    fn reminder_runs_keep_origin_and_dedupe_key() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "codex".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 30,
+            skin: None,
+            avatar: String::new(),
+            memory_off: false,
+        };
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE bot_reminders SET due='2001-01-01 00:00:00'", [])
+            .unwrap();
+        let ticket = db.bot_action("main", BotAction::Due).unwrap().reminders[0]
+            .ticket
+            .clone();
+        db.bot_action(
+            "main",
+            BotAction::Reserve {
+                bot,
+                ticket: Some(ticket.clone()),
+                task_id: "panel-task-reminder".into(),
+                run: "Task reminder".into(),
+            },
+        )
+        .unwrap();
+        let run = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .remove(0);
+        assert_eq!(run.origin, "reminder");
+        assert_eq!(run.dedupe_key, ticket);
+    }
+
+    #[test]
     fn untrusted_spawn_cannot_link_explicit_or_legacy_bot_reservation() {
         let root = tempfile::tempdir().unwrap();
         let db = Store::open(root.path()).unwrap();
@@ -711,10 +1109,37 @@ mod tests {
                 );
                 PRAGMA user_version = 24;")
             .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO bot_runs(board_id,bot_id,task_id,run,agent_id)
+             VALUES ('main','bot-old','panel-old-ended','Task old ended','missing-agent');
+             INSERT INTO bot_runs(board_id,bot_id,task_id,run)
+             VALUES ('main','bot-old','panel-old-reserved','Task old reserved');",
+            )
+            .unwrap();
         drop(db);
         let db = Store::open(root.path()).unwrap();
         let data = db.bot_action("main", BotAction::List).unwrap();
-        assert!(data.bots.is_empty() && data.runs.is_empty());
+        assert!(data.bots.is_empty());
+        assert_eq!(data.runs.len(), 2);
+        let ended = data
+            .runs
+            .iter()
+            .find(|run| run.task_id == "panel-old-ended")
+            .unwrap();
+        assert_eq!(ended.execution_id, "panel-old-ended");
+        assert_eq!(ended.state, "ended");
+        assert_eq!(ended.origin, "manual");
+        assert_eq!(ended.dedupe_key, "panel-old-ended");
+        let reserved = data
+            .runs
+            .iter()
+            .find(|run| run.task_id == "panel-old-reserved")
+            .unwrap();
+        assert_eq!(reserved.state, "reserved");
+        assert!(reserved.started_at.is_none());
     }
 
     #[test]

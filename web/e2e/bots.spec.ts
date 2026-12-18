@@ -101,6 +101,41 @@ exec cat
   } finally {writeFileSync(bin,old)}
 });
 
+test("finished bot runs stay visible as ended instead of success",async({page},info)=>{
+  await boot(page);
+  const bin=resolve(stack().home,"bin","amp");
+  const old=readFileSync(bin);
+  try {
+    writeFileSync(bin,`#!/bin/sh
+IFS= read -r line
+printf 'bot transport finished\n'
+exit 0
+`);
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+    const panel=page.locator('[data-panel="bots"]');
+    await panel.getByText("New bot").click();
+    await panel.getByLabel("Name",{exact:true}).fill("Finisher");
+    await panel.getByRole("combobox",{name:"Agent"}).selectOption("amp");
+    await panel.getByLabel("Instructions").fill("Finish one small review.");
+    await panel.getByText("Save bot").click();
+    await panel.getByLabel("Draft task with Finisher").click();
+    const task=page.locator('[data-panel="task"]');
+    await task.getByLabel("Task description").fill("Check the diff");
+    await task.getByRole("button",{name:"Start",exact:true}).click();
+    await expect(page.locator(".react-flow__node-agent")).toHaveCount(1,{timeout:10000});
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+    const run=panel.locator(".bot-run").first();
+    await expect.poll(async()=>{
+      await panel.getByRole("button",{name:"Refresh",exact:true}).click();
+      return run.textContent();
+    },{timeout:15000,intervals:[400,800]}).toContain("ended");
+    await expect(run).not.toContainText(/success|succeeded|done/);
+    await panel.screenshot({path:info.outputPath("ended-run.png")});
+  } finally {writeFileSync(bin,old)}
+});
+
 test("Inbox reminders stay supervised, reuse one draft and skip only one occurrence",async({page},info)=>{
   page.setDefaultTimeout(6000);
   const {repo}=await boot(page);

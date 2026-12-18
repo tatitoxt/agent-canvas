@@ -18,7 +18,24 @@ export type BotAction = {kind:"due"} | {kind:"skip";ticket:string} | { kind: "se
 export type BotData = {
   reminders: {ticket:string; due:string; bot:Bot}[];
   bots: Bot[];
-  runs: { bot_id: string; task_id: string; run: string; created: string; agent_id: string | null; status: string; bot?: Bot | null }[];
+  runs: {
+    execution_id: string;
+    bot_id: string;
+    task_id: string;
+    run: string;
+    created: string;
+    agent_id: string | null;
+    state: "reserved" | "started" | "ended" | "spawn_failed" | "released" | "interrupted" | string;
+    origin: "manual" | "reminder" | string;
+    dedupe_key: string;
+    started_at: string | null;
+    finished_at: string | null;
+    error: string | null;
+    thread_id: string | null;
+    /** Derived live process status retained for compatibility; use state for durable lifecycle. */
+    status: string;
+    bot?: Bot | null;
+  }[];
   released?: boolean;
   reminder_restored?: boolean;
 };

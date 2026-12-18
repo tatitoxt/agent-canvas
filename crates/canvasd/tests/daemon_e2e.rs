@@ -2849,6 +2849,178 @@ async fn agent_tokens_are_scoped_to_self_orchestration() {
 }
 
 #[tokio::test]
+async fn trusted_bot_spawn_failure_is_recorded_without_leaking_success() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+    let bot = json!({
+        "id":"79682f7d-5ee1-4218-8d35-a70c6e730201",
+        "name":"Failing Scout",
+        "workspace":"",
+        "cli":"claude",
+        "instructions":"inspect the repository",
+        "memory":"",
+        "paused":false,
+        "minutes":0,
+        "avatar":"",
+        "memory_off":false
+    });
+    let reserve = |request_id: &str| {
+        json!({
+            "cmd":"bots",
+            "board":"main",
+            "request_id":request_id,
+            "action":{
+                "kind":"reserve",
+                "bot":bot,
+                "ticket":null,
+                "task_id":"panel-task-failing-scout",
+                "run":"Task failing-scout"
+            }
+        })
+    };
+    for (request_id, action) in [
+        (
+            "save-failing-scout",
+            json!({"cmd":"bots","board":"main","request_id":"save-failing-scout","action":{"kind":"save","bot":bot}}),
+        ),
+        ("reserve-failing-scout", reserve("reserve-failing-scout")),
+    ] {
+        operator
+            .send(Message::Text(action.to_string().into()))
+            .await
+            .unwrap();
+        let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+            m["type"] == "bots" && m["request_id"] == request_id
+        })
+        .await;
+        assert!(answer
+            .iter()
+            .any(|m| m["type"] == "bots" && m["error"].is_null()));
+    }
+
+    async fn list_run_states(
+        operator: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        request_id: &str,
+    ) -> Vec<Value> {
+        operator
+            .send(Message::Text(
+                json!({"cmd":"bots","board":"main","request_id":request_id,"action":{"kind":"list"}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let answer = collect_until(operator, Duration::from_secs(4), |m| {
+            m["type"] == "bots" && m["request_id"] == request_id
+        })
+        .await;
+        let response = answer
+            .iter()
+            .find(|m| m["type"] == "bots" && m["request_id"] == request_id)
+            .expect("bot list should answer");
+        response["data"]["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|run| run["task_id"] == "panel-task-failing-scout")
+            .cloned()
+            .collect()
+    }
+
+    // A shell starts but the requested CLI is missing: the process did exist,
+    // so the execution ends with a transport error rather than success.
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"Task failing-scout",
+                "command":"definitely-missing-canvas-e2e-cli",
+                "cwd":".",
+                "permission":"supervised",
+                "board_id":"main",
+                "bot_task_id":"panel-task-failing-scout"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let exited = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "status" && m["status"] == "exited"
+    })
+    .await;
+    assert!(exited.iter().any(|m| m["type"] == "status"));
+    let runs = list_run_states(&mut operator, "check-startup-ended").await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0]["state"], "ended",
+        "missing CLI must not become success: {runs:?}"
+    );
+    assert!(
+        runs[0]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("failed to start"),
+        "startup error should be durable: {runs:?}"
+    );
+
+    // A pre-launch failure after a retry is audited separately. The terminal
+    // ended row no longer blocks the same panel task/run identity. A deleted
+    // workspace fails before any process or worktree exists.
+    operator
+        .send(Message::Text(
+            reserve("reserve-failing-retry").to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+        m["type"] == "bots" && m["request_id"] == "reserve-failing-retry"
+    })
+    .await;
+    assert!(answer
+        .iter()
+        .any(|m| m["type"] == "bots" && m["error"].is_null()));
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"Task failing-scout",
+                "command":"bash",
+                "cwd":".",
+                "workspace_id":"deleted-workspace",
+                "permission":"supervised",
+                "board_id":"main",
+                "bot_task_id":"panel-task-failing-scout"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let failure = collect_until(&mut operator, Duration::from_secs(5), |m| {
+        m["type"] == "spawn_failed" && m["name"] == "Task failing-scout"
+    })
+    .await;
+    assert!(
+        failure.iter().any(|m| m["type"] == "spawn_failed"),
+        "missing workspace should fail before launch: {failure:?}"
+    );
+    let runs = list_run_states(&mut operator, "check-spawn-failed").await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    let failed = runs
+        .iter()
+        .find(|run| run["state"] == "spawn_failed")
+        .expect("retry should be recorded as spawn_failed");
+    assert!(failed["finished_at"].is_string());
+    assert!(!failed["error"].as_str().unwrap_or_default().is_empty());
+}
+
+#[tokio::test]
 async fn agent_spawn_cannot_claim_daemon_bot_reservation() {
     // Bots only accept real provider names. Give the daemon a harmless
     // `claude` shim that execs bash so the legacy profile match is exact
@@ -3088,6 +3260,56 @@ async fn agent_spawn_cannot_claim_daemon_bot_reservation() {
         Some(operator_child.as_str()),
         "operator legacy spawn should still claim its matching reservation: spawn={operator_spawn:?} bots={response:?}"
     );
+    assert_eq!(run["state"], "started");
+    assert_eq!(
+        run["thread_id"].as_str(),
+        Some(format!("thread-{operator_child}").as_str())
+    );
+    assert!(run["started_at"].is_string());
+
+    operator
+        .send(Message::Text(
+            json!({"cmd":"confirm_destructive","agent_id":operator_child,"action":"kill"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let exited = collect_until(&mut operator, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == operator_child && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        exited.iter().any(|m| m["type"] == "status"),
+        "confirmed bot child kill should exit: {exited:?}"
+    );
+    operator
+        .send(Message::Text(
+            json!({"cmd":"bots","board":"main","request_id":"check-ended","action":{"kind":"list"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+        m["type"] == "bots" && m["request_id"] == "check-ended"
+    })
+    .await;
+    let response = answer
+        .iter()
+        .find(|m| m["type"] == "bots" && m["request_id"] == "check-ended")
+        .expect("bot list should answer after child exit");
+    let run = response["data"]["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["task_id"] == "panel-task-daemon-scout")
+        .expect("run should remain durable after child exit");
+    assert_eq!(
+        run["state"], "ended",
+        "bot child exit should end the durable run without claiming success: {response:?}"
+    );
+    assert!(run["finished_at"].is_string());
 }
 
 #[tokio::test]
