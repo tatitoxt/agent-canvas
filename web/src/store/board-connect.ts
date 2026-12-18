@@ -116,6 +116,22 @@ function groupAcpApprovals(requests: AcpPermissionRequest[]): Record<string, Acp
   return grouped;
 }
 
+
+function acpPermissionDecisionText(decision: string): string {
+  if (decision.startsWith("selected:")) {
+    const kind = decision.split(":")[1];
+    if (kind === "allow_once") return "allowed once";
+    if (kind === "allow_always") return "allowed always";
+    if (kind === "reject_once") return "rejected once";
+    if (kind === "reject_always") return "rejected always";
+    return "resolved";
+  }
+  if (decision === "cancelled") return "cancelled";
+  if (decision === "session_closed") return "closed with the session";
+  if (decision.startsWith("response_failed:")) return "response failed";
+  return decision;
+}
+
 function acpApprovalLine(queue: AcpPermissionRequest[] | undefined): string | undefined {
   const first = queue?.[0];
   if (!first) return undefined;
@@ -731,7 +747,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             set({ acpApprovals, approvals, acpPermissionRequests });
             if (resolved) {
               const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `ACP permission for ${name} ${msg.decision}: ${resolved.title}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `ACP permission ${acpPermissionDecisionText(msg.decision)} for ${name}: ${resolved.title}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
             }
             break;
           }

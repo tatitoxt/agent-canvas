@@ -19,6 +19,7 @@ export function useBaseNodes() {
   const connected = useBoard((s) => s.connected);
   const activeBoard = useBoard((s) => s.activeBoard);
   const approvals = useBoard((s) => s.approvals);
+  const acpApprovals = useBoard((s) => s.acpApprovals);
   const attention = useBoard((s) => s.attention);
   const webNodes = useBoard((s) => s.webNodes);
   const webNodeSizes = useBoard((s) => s.webNodeSizes);
@@ -139,6 +140,7 @@ export function useBaseNodes() {
               ? "canvas"
               : a.statusSource,
           pendingApproval: approvals[a.id],
+          pendingAcpPermission: acpApprovals[a.id]?.[0],
           branch: a.branch,
           restored: a.restored,
         },
@@ -243,5 +245,5 @@ export function useBaseNodes() {
     return useMock
       ? [...demoNs, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
       : [...wsNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs];
-  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
+  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, acpApprovals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
 }

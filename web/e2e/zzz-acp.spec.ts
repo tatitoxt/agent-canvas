@@ -154,6 +154,8 @@ test("ACP permission requests use exact provider options and persist their decis
   await reconnectedCard.getByLabel(`Message ${name}`).fill("permission cleanup again");
   await reconnectedCard.getByRole("button", { name: "Send message" }).click();
   await expect(reconnectedBar).toBeVisible({ timeout: 8_000 });
+  await expect(reconnectedCard.getByRole("button", { name: "Allow once", exact: true })).toBeVisible();
+  await expect(reconnectedCard.getByRole("button", { name: "Always reject", exact: true })).toBeVisible();
   await reconnectedBar.getByRole("button", { name: "cancel turn", exact: true }).click();
   await expect(reconnectedLog).toContainText("ACP permission cancelled: Run destructive cleanup", { timeout: 8_000 });
   await expect(reconnectedLog).toContainText("permission cancelled", { timeout: 8_000 });

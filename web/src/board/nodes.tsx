@@ -5,7 +5,7 @@ import { ProjectThread } from "../components/ProjectThread";
 import { CliMark } from "../components/CliMark";
 import { CardChrome, CardChromeButton } from "../components/CardChrome";
 import { Icon } from "../components/icons";
-import { useBoard } from "../store/board";
+import { acpPermissionKey, useBoard } from "../store/board";
 import { useNearViewport } from "../lib/nearViewport";
 import { countRender } from "../lib/renderProbe";
 import { screenLines } from "./ptyScreen";
@@ -288,6 +288,14 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   }
   const [steeringText, setSteeringText] = useState("");
   const [steeringState, setSteeringState] = useState<"idle" | "sending" | "sent" | "held" | "failed">("idle");
+  const acpRequest = data.pendingAcpPermission;
+  const [confirmAcpAlways, setConfirmAcpAlways] = useState<{ optionId: string } | null>(null);
+  useEffect(() => {
+    setConfirmAcpAlways(null);
+  }, [data.id, acpRequest?.permission_id]);
+  const acpDecision = useBoard((s) => data.id && acpRequest
+    ? s.acpPermissionRequests[acpPermissionKey(data.id, acpRequest.permission_id)]
+    : undefined);
   const submitting = useRef(false);
   const ready = useBoard(s => s.connected && !s.snapshotPending);
   const operatorAccess = useBoard((s) => s.botAccess);
@@ -809,7 +817,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               marginBottom: 5,
             }}
           >
-            approve command?
+            {acpRequest ? "tool permission?" : "approve command?"}
           </div>
           <div
             style={{
@@ -821,38 +829,118 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               textOverflow: "ellipsis",
               marginBottom: 7,
             }}
-            title={data.pendingApproval}
+            title={acpRequest?.title ?? data.pendingApproval}
           >
-            {data.pendingApproval}
+            {acpRequest?.title ?? data.pendingApproval}
           </div>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button
-              className="glass-pill"
-              style={{
-                fontSize: "var(--cv-text-xxs)",
-                fontWeight: 600,
-                padding: "3px 12px",
-                color: "var(--cv-done)",
-                cursor: "pointer",
-              }}
-              onClick={() => data.id && useBoard.getState().approveInput(data.id)}
-            >
-              allow
-            </button>
-            <button
-              className="glass-pill"
-              style={{
-                fontSize: "var(--cv-text-xxs)",
-                fontWeight: 600,
-                padding: "3px 12px",
-                color: "var(--cv-blocked)",
-                cursor: "pointer",
-              }}
-              onClick={() => data.id && useBoard.getState().denyInput(data.id)}
-            >
-              deny
-            </button>
-          </div>
+          {acpRequest?.detail && (
+            <details style={{ margin: "-2px 0 7px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
+              <summary style={{ cursor: "pointer" }}>permission details</summary>
+              <code style={{ display: "block", marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: "var(--cv-ink-dim)" }}>
+                {acpRequest.detail}
+              </code>
+            </details>
+          )}
+          {confirmAcpAlways && acpRequest ? (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ flex: "1 1 100%", color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", overflowWrap: "anywhere" }}>
+                grant “{acpRequest.options.find((option) => option.option_id === confirmAcpAlways.optionId)?.name ?? "selected option"}”?
+              </span>
+              <button
+                type="button"
+                className="glass-pill"
+                style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 600, padding: "3px 12px", cursor: "pointer" }}
+                onClick={() => setConfirmAcpAlways(null)}
+              >
+                cancel
+              </button>
+              <button
+                type="button"
+                className="glass-pill"
+                disabled={observerReadOnly || Boolean(acpDecision)}
+                style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 600, padding: "3px 12px", color: "var(--cv-done)", cursor: "pointer" }}
+                onClick={() => {
+                  if (!data.id) return;
+                  const optionId = confirmAcpAlways.optionId;
+                  setConfirmAcpAlways(null);
+                  void useBoard.getState().decideAcpPermission(data.id, acpRequest.permission_id, optionId, "allow_always");
+                }}
+              >
+                allow always
+              </button>
+            </div>
+          ) : acpRequest ? (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {acpRequest.options.map((option) => (
+                <button
+                  key={option.option_id}
+                  type="button"
+                  className="glass-pill"
+                  disabled={observerReadOnly || Boolean(acpDecision)}
+                  title={`${option.kind.replaceAll("_", " ")} · ${option.option_id}`}
+                  style={{
+                    fontSize: "var(--cv-text-xxs)",
+                    fontWeight: 600,
+                    padding: "3px 12px",
+                    color: option.kind === "allow_once" ? "var(--cv-done)" : option.kind.startsWith("reject") ? "var(--cv-blocked)" : "var(--cv-ink-dim)",
+                    cursor: "pointer",
+                    maxWidth: "100%",
+                    minWidth: 0,
+                    overflowWrap: "anywhere",
+                    whiteSpace: "normal",
+                  }}
+                  onClick={() => {
+                    if (!data.id) return;
+                    if (option.kind === "allow_always") setConfirmAcpAlways({ optionId: option.option_id });
+                    else void useBoard.getState().decideAcpPermission(data.id, acpRequest.permission_id, option.option_id, option.kind);
+                  }}
+                >
+                  {acpDecision?.optionId === option.option_id ? "sending…" : option.name}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="glass-pill"
+                disabled={observerReadOnly || Boolean(acpDecision)}
+                title="cancel the whole provider turn instead of selecting an advertised option"
+                style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 600, padding: "3px 12px", color: "var(--cv-ink-dim)", cursor: "pointer" }}
+                onClick={() => data.id && void useBoard.getState().cancelAcpPermission(data.id, acpRequest.permission_id)}
+              >
+                {acpDecision?.cancel ? "cancelling…" : "cancel turn"}
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className="glass-pill"
+                style={{
+                  fontSize: "var(--cv-text-xxs)",
+                  fontWeight: 600,
+                  padding: "3px 12px",
+                  color: "var(--cv-done)",
+                  cursor: "pointer",
+                }}
+                onClick={() => data.id && useBoard.getState().approveInput(data.id)}
+              >
+                allow
+              </button>
+              <button
+                type="button"
+                className="glass-pill"
+                style={{
+                  fontSize: "var(--cv-text-xxs)",
+                  fontWeight: 600,
+                  padding: "3px 12px",
+                  color: "var(--cv-blocked)",
+                  cursor: "pointer",
+                }}
+                onClick={() => data.id && useBoard.getState().denyInput(data.id)}
+              >
+                deny
+              </button>
+            </div>
+          )}
         </div>
       )}
       {/* Deska footer: branch + accept-edits on the left, model on the right. */}

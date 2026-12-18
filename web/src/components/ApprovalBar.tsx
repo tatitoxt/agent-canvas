@@ -164,7 +164,7 @@ export function ApprovalBar({ rightLane = 0, suspended = false }: { rightLane?: 
           <div style={{ display: "flex", alignItems: "center", gap: 6, flex: confirmingAcp ? "1 0 100%" : "none", flexWrap: "wrap", justifyContent: confirmingAcp ? "flex-end" : "flex-start", order: confirmingAcp ? 1 : 0 }}>
             <span style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", whiteSpace: "normal", minWidth: 0, overflowWrap: "anywhere" }}>
               {acpRequest
-                ? `allow always “${acpRequest.options.find((option) => option.option_id === confirmAlways?.optionId)?.name ?? "selected option"}” for ${current.name}?`
+                ? `grant “${acpRequest.options.find((option) => option.option_id === confirmAlways?.optionId)?.name ?? "selected option"}” for ${current.name}?`
                 : `auto for ${current.name}?`}
             </span>
             <button type="button" style={actionButton("neutral")} onClick={() => setConfirmAlways(null)}>cancel</button>
