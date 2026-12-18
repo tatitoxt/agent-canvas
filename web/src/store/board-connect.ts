@@ -860,6 +860,14 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             set({ planTasks });
             break;
           }
+          case "thread_changed":
+            set({
+              threadRevisions: {
+                ...get().threadRevisions,
+                [msg.agent_id]: (get().threadRevisions[msg.agent_id] ?? 0) + 1,
+              },
+            });
+            break;
           case "snapshot": {
             const snapshotCanvasId = msg.canvas_id ?? null;
             const { canvasId: previousCanvasId, activeBoard, panelNodes } = get();
@@ -1054,6 +1062,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               approvalRequests: {},
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               coordinatorInputAckSupported: msg.features?.includes("coordinator_input_ack") ?? false,
+              agentThreadsSupported: msg.features?.includes("agent_threads") ?? false,
               planTaskLaunchSupported: msg.features?.includes("plan_task_launch") ?? false,
               planTaskDependencyEditSupported: msg.features?.includes("plan_task_dependency_edit") ?? false,
               planTaskDependencyCasSupported: msg.features?.includes("plan_task_dependency_cas") ?? false,

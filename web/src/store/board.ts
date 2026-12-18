@@ -779,11 +779,15 @@ export const PERMISSION_LEVELS = [
 
 export type BoardState = {
   connected: boolean;
+  /** Incremented when the daemon reports that an agent's durable conversation changed. */
+  threadRevisions: Record<string, number>;
   /** Whether the connected daemon can freeze/resume PTY child processes. */
   processSuspendSupported: boolean;
   /** Whether the daemon confirms approval/denial before clearing pending gates. */
   approvalAckSupported: boolean;
   coordinatorInputAckSupported: boolean;
+  /** Whether the connected daemon exposes durable conversation-thread reads. */
+  agentThreadsSupported: boolean;
   /** Whether the connected daemon can validate, pin and claim Plan task launches. */
   planTaskLaunchSupported: boolean;
   /** Whether the connected daemon can apply operator dependency-edge edits. */
@@ -1443,9 +1447,11 @@ export const useBoard = create<BoardState>((set, get) => ({
   ...createShapesSlice(set, get),
   ...createHistorySlice(set, get),
   connected: false,
+  threadRevisions: {},
   processSuspendSupported: !/^win/i.test(navigator.platform),
   approvalAckSupported: false,
   coordinatorInputAckSupported: false,
+  agentThreadsSupported: false,
   planTaskLaunchSupported: false,
   planTaskDependencyEditSupported: false,
   planTaskDependencyCasSupported: false,

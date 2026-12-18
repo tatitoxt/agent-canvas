@@ -466,12 +466,64 @@ impl Store {
         self.thread_events(agent_id, after_seq, limit)
     }
 
+    /// Resolve the active thread or validate an explicit bifurcation, then
+    /// return the newest events in ascending display order. Live views need the
+    /// tail, not the first page of a long conversation.
+    pub fn thread_events_tail_scoped(
+        &self,
+        agent_id: &str,
+        thread_id: Option<&str>,
+        limit: usize,
+    ) -> Result<ThreadEventsData> {
+        if let Some(thread_id) = thread_id {
+            let data = self.thread_events_for_thread_tail(thread_id, limit)?;
+            if data
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.agent_id != agent_id)
+            {
+                anyhow::bail!("conversation thread does not belong to this agent");
+            }
+            return Ok(data);
+        }
+        let thread = match self.agent_thread(agent_id)? {
+            Some(thread) => Some(thread),
+            None => self.ensure_agent_thread(agent_id)?,
+        };
+        let Some(thread) = thread else {
+            return Ok(ThreadEventsData {
+                thread: None,
+                events: Vec::new(),
+            });
+        };
+        self.thread_events_for_thread_tail(&thread.thread_id, limit)
+    }
+
     /// Page one explicit thread, including archived bifurcation origins.
     pub fn thread_events_for_thread(
         &self,
         thread_id: &str,
         after_seq: Option<i64>,
         limit: usize,
+    ) -> Result<ThreadEventsData> {
+        self.thread_events_for_thread_impl(thread_id, after_seq, limit, false)
+    }
+
+    /// Newest page of one explicit thread in ascending display order.
+    pub fn thread_events_for_thread_tail(
+        &self,
+        thread_id: &str,
+        limit: usize,
+    ) -> Result<ThreadEventsData> {
+        self.thread_events_for_thread_impl(thread_id, None, limit, true)
+    }
+
+    fn thread_events_for_thread_impl(
+        &self,
+        thread_id: &str,
+        after_seq: Option<i64>,
+        limit: usize,
+        tail: bool,
     ) -> Result<ThreadEventsData> {
         let conn = self.conn.lock().unwrap();
         let thread = conn
@@ -487,19 +539,33 @@ impl Store {
                 events: Vec::new(),
             });
         };
-        let mut query = conn.prepare(&format!(
-            "SELECT {EVENT_COLUMNS} FROM thread_events
-             WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3"
-        ))?;
-        let rows = query.query_map(
-            params![
-                thread.thread_id.clone(),
-                after_seq.unwrap_or(0),
-                limit.clamp(1, 500) as i64
-            ],
-            event_from_row,
-        )?;
-        let events = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let events = if tail {
+            let mut query = conn.prepare(&format!(
+                "SELECT {EVENT_COLUMNS} FROM thread_events
+                 WHERE thread_id = ?1 ORDER BY seq DESC LIMIT ?2"
+            ))?;
+            let rows = query.query_map(
+                params![thread.thread_id.clone(), limit.clamp(1, 500) as i64],
+                event_from_row,
+            )?;
+            let mut events = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            events.reverse();
+            events
+        } else {
+            let mut query = conn.prepare(&format!(
+                "SELECT {EVENT_COLUMNS} FROM thread_events
+                 WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3"
+            ))?;
+            let rows = query.query_map(
+                params![
+                    thread.thread_id.clone(),
+                    after_seq.unwrap_or(0),
+                    limit.clamp(1, 500) as i64
+                ],
+                event_from_row,
+            )?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
         Ok(ThreadEventsData {
             thread: Some(thread),
             events,
@@ -677,6 +743,44 @@ mod tests {
             .unwrap()
             .events
             .is_empty());
+    }
+
+    #[test]
+    fn tail_reads_return_the_newest_page_in_display_order() {
+        let (_dir, store) = store();
+        store
+            .agent_spawned(
+                "agent-tail",
+                "Agent",
+                "bash",
+                ".canvas-worktrees/agent-tail",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        for index in 1..=5 {
+            store
+                .append_thread_event(
+                    "agent-tail",
+                    "operator_input",
+                    "operator",
+                    format!("message {index}"),
+                    None,
+                    json!({}),
+                )
+                .unwrap();
+        }
+        let forward = store.thread_events("agent-tail", None, 2).unwrap();
+        assert_eq!(forward.events[0].body, "message 1");
+        let tail = store
+            .thread_events_tail_scoped("agent-tail", None, 2)
+            .unwrap();
+        assert_eq!(tail.events.len(), 2);
+        assert_eq!(tail.events[0].body, "message 4");
+        assert_eq!(tail.events[1].body, "message 5");
+        assert!(tail.events[0].seq < tail.events[1].seq);
     }
 
     #[test]

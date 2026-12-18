@@ -152,11 +152,13 @@ event sequence, while an explicit fresh provider session archives the old
 thread and opens a new active one whose `origin_thread_id` points back to it.
 Snapshot `threads` carries metadata only and is restricted to operator
 snapshots. Event bodies are paged on demand and are never imported from raw
-terminal scrollback.
+terminal scrollback. Snapshots advertise `agent_threads` for the base read/clear
+surface and `agent_thread_live` when tail reads plus `thread_changed`
+invalidations are available.
 
 | cmd | Fields | Effect |
 |-----|--------|--------|
-| `thread_events_read` | `request_id`, `agent_id`, `after_seq?`, `limit?`, `thread_id?` | Operator-only correlated read of thread metadata plus events with `seq > after_seq` (default limit 200, maximum 500). Omit `thread_id` for the active conversation or pass an archived thread id from snapshot metadata to inspect a bifurcation origin. Reconnecting clients can resume from the last sequence they saw. |
+| `thread_events_read` | `request_id`, `agent_id`, `after_seq?`, `limit?`, `thread_id?`, `tail?` | Operator-only correlated read of thread metadata plus events with `seq > after_seq` (default limit 200, maximum 500). Omit `thread_id` for the active conversation or pass an archived thread id from snapshot metadata to inspect a bifurcation origin. Reconnecting clients can resume from the last sequence they saw. `tail: true` instead returns the newest page in ascending display order for live conversation views. |
 | `thread_clear` | `request_id`, `agent_id` | Operator-only explicit deletion of every thread event belonging to that agent, including archived bifurcations. The stable thread identity survives; there is no automatic retention sweep. |
 
 The first recorded event kinds are `system_input` (orchestration-created
@@ -166,10 +168,13 @@ outcome, correlated by `request_id` with `coordinator_input_receipts`), and
 `approval` (the later operator decision for held input). Coordinator receipt
 finalization and its thread events commit in one SQLite transaction, so a
 reconnect cannot find a durable receipt whose conversation events were lost.
-Terminal output is not represented as a model reply. `canvasctl thread show`
-reads the same spine and `canvasctl thread clear AGENT --yes` erases all event
-history for that agent's active and archived threads while preserving thread
-identity metadata.
+Terminal output is not represented as a model reply. `thread_changed` is an
+operator-only metadata invalidation (`agent_id`) emitted after recorded thread
+events change; clients page authoritative bodies through `thread_events_read`
+rather than trusting terminal echo. `canvasctl thread show` reads the same
+spine and `canvasctl thread clear AGENT --yes` erases all event history for
+that agent's active and archived threads while preserving thread identity
+metadata.
 
 ### Kanban notes, vault, memory, artifacts
 
@@ -222,7 +227,7 @@ Sent once at connect:
 
 | type       | Fields |
 |------------|--------|
-| `snapshot` | `boards[]`, `agents[]`, `delegations[]`, `workspaces[]`, `layout` (node_id → `[x, y]`), `approvals` (agent_id → held input line), `automations[]`, `accounts[]`, `notes[]`, `artifacts[]`, `plan_tasks[]` when present, `loops[]`, `repo_url` (normalized https origin, or null). |
+| `snapshot` | `boards[]`, `agents[]`, `delegations[]`, `workspaces[]`, `layout` (node_id → `[x, y]`), `approvals` (agent_id → held input line), `automations[]`, `accounts[]`, `notes[]`, `artifacts[]`, `plan_tasks[]` when present, `threads[]` metadata for operators, `loops[]`, `repo_url` (normalized https origin, or null). |
 
 Plan-DAG mutations also broadcast `plan_tasks_changed` with `board_id` and
 the refreshed `tasks[]` for that board. Carrying the board graph keeps clients
@@ -243,6 +248,7 @@ Live events:
 | `delegation`          | `edge_id`, `from`, `to`, `task` — new delegation edge    |
 | `result`              | `edge_id`, `summary`, `files` — the child's `CANVAS_RESULT` line + changed-file count; resolves the edge |
 | `diff_detail`         | `agent_id`, `diff` — `diff_detail` answer              |
+| `thread_changed`      | `agent_id` — operator-only invalidation after durable conversation events change |
 | `git_pushed`          | `agent_id`, `output`                                    |
 | `workspace_created` / `workspace_deleted` | `workspace_id`, `name`, `repo`, `board_id?` / `workspace_id` |
 | `board_created` / `board_renamed` / `board_deleted` | `board_id`, `name` |

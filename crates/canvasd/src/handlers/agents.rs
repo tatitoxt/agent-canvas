@@ -602,6 +602,10 @@ pub(crate) fn handle_fresh_agent_session(
                 warn!(%error, agent_id = %id, "failed to fork durable conversation thread for fresh session");
             } else if let Err(error) = state.store.ensure_agent_thread(&id) {
                 warn!(%error, agent_id = %id, "failed to refresh fresh conversation thread metadata");
+            } else {
+                send_control(ServerMsg::ThreadChanged {
+                    agent_id: id.clone(),
+                });
             }
             let _ = ready.send(());
             let worktree = state
@@ -937,6 +941,10 @@ pub(crate) fn handle_approve_input(
                 serde_json::json!({ "decision": "approved" }),
             ) {
                 warn!(%error, agent_id = %agent_id, "failed to record durable input approval");
+            } else {
+                send_control(ServerMsg::ThreadChanged {
+                    agent_id: agent_id.clone(),
+                });
             }
             send_control(ServerMsg::ApprovalResolved {
                 agent_id,
@@ -976,6 +984,10 @@ pub(crate) fn handle_deny_input(
             serde_json::json!({ "decision": "denied" }),
         ) {
             warn!(%error, agent_id = %agent_id, "failed to record durable input denial");
+        } else {
+            send_control(ServerMsg::ThreadChanged {
+                agent_id: agent_id.clone(),
+            });
         }
         send_control(ServerMsg::ApprovalResolved {
             agent_id,

@@ -1009,6 +1009,19 @@ describe("CanvasClient durable conversation threads", () => {
       }),
     } as MessageEvent);
     await expect(loading).resolves.toMatchObject({ events: [{ event_id: "event-1", seq: 5 }] });
+
+    const tailing = client.threadEvents("agent-a", 0, 50, undefined, true);
+    const tailRequest = JSON.parse(socket.send.mock.calls[1][0] as string) as { request_id: string };
+    expect(JSON.parse(socket.send.mock.calls[1][0] as string)).toMatchObject({
+      cmd: "thread_events_read", agent_id: "agent-a", limit: 50, tail: true,
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "thread_events", request_id: tailRequest.request_id, agent_id: "agent-a",
+        data: { thread: { thread_id: "thread-agent-a" }, events: [] }, error: null,
+      }),
+    } as MessageEvent);
+    await expect(tailing).resolves.toMatchObject({ events: [] });
   });
 
   it("correlates explicit thread clears", async () => {

@@ -196,7 +196,7 @@ pub fn coordinator_input(
     agents: &AgentManager,
     pending_inputs: &Mutex<HashMap<String, Vec<u8>>>,
     request: &CoordinatorInputRequest,
-    emit: impl FnOnce(ServerMsg),
+    emit: impl Fn(ServerMsg),
 ) -> CoordinatorInputReceipt {
     use CoordinatorInputStatus::{Denied, Held, Rejected, Unconfirmed, Written};
 
@@ -278,7 +278,7 @@ pub fn coordinator_input(
                     pending_inputs,
                     &request.agent_id,
                     &bytes,
-                    emit,
+                    &emit,
                 ) {
                     Ok(InputDisposition::Written) => (Written, None),
                     Ok(InputDisposition::Held) => {
@@ -301,15 +301,23 @@ pub fn coordinator_input(
         Unconfirmed => return unconfirmed(),
     };
     let input_bytes = decoded_bytes.as_deref().unwrap_or(&[]);
-    if let Err(error) = store.finish_coordinator_input_with_thread(
+    match store.finish_coordinator_input_with_thread(
         &request.agent_id,
         &request.request_id,
         input_bytes,
         saved_status,
         message.as_deref(),
     ) {
-        tracing::warn!(%error, "could not finalize coordinator input receipt and durable thread events");
-        return unconfirmed();
+        Ok(events) if !events.is_empty() => {
+            emit(ServerMsg::ThreadChanged {
+                agent_id: request.agent_id.clone(),
+            });
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(%error, "could not finalize coordinator input receipt and durable thread events");
+            return unconfirmed();
+        }
     }
     CoordinatorInputReceipt { status, message }
 }
@@ -820,6 +828,10 @@ impl Orchestrator {
                 serde_json::json!({ "transport": "initial_input" }),
             ) {
                 tracing::warn!(error = %error, agent_id = %id, "failed to record initial thread input");
+            } else {
+                self.emit_control(ServerMsg::ThreadChanged {
+                    agent_id: id.clone(),
+                });
             }
         }
         Ok((id, board, ready_tx))
@@ -1329,6 +1341,10 @@ impl Orchestrator {
             tracing::warn!(%error, agent_id = %id, "failed to fork durable conversation thread for fresh session");
         } else if let Err(error) = self.store.ensure_agent_thread(&id) {
             tracing::warn!(%error, agent_id = %id, "failed to refresh fresh conversation thread metadata");
+        } else {
+            self.emit_control(ServerMsg::ThreadChanged {
+                agent_id: id.clone(),
+            });
         }
         let worktree = self
             .agents
@@ -1764,6 +1780,10 @@ impl Orchestrator {
                     serde_json::json!({ "decision": "approved" }),
                 ) {
                     tracing::warn!(%error, agent_id = %agent_id, "failed to record durable input approval");
+                } else {
+                    self.emit_control(ServerMsg::ThreadChanged {
+                        agent_id: agent_id.to_string(),
+                    });
                 }
                 self.emit_control(ServerMsg::ApprovalResolved {
                     agent_id: agent_id.to_string(),
@@ -1794,6 +1814,10 @@ impl Orchestrator {
             serde_json::json!({ "decision": "denied" }),
         ) {
             tracing::warn!(%error, agent_id = %agent_id, "failed to record durable input denial");
+        } else {
+            self.emit_control(ServerMsg::ThreadChanged {
+                agent_id: agent_id.to_string(),
+            });
         }
         self.emit_control(ServerMsg::ApprovalResolved {
             agent_id: agent_id.to_string(),

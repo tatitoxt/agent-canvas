@@ -574,6 +574,10 @@ pub enum ClientMsg {
         /// current active conversation is used.
         #[serde(default)]
         thread_id: Option<String>,
+        /// Return the newest page in ascending display order instead of the
+        /// first page after `after_seq`. Used by live views that need the tail.
+        #[serde(default)]
+        tail: bool,
     },
     /// Explicit operator-initiated history deletion. There is no automatic
     /// retention sweep; clearing is always a deliberate destructive action.
@@ -747,6 +751,11 @@ pub enum ServerMsg {
         agent_id: String,
         deleted: u64,
         error: Option<String>,
+    },
+    /// Durable conversation events changed for an agent. Metadata-only
+    /// invalidation; operator clients page bodies through ThreadEventsRead.
+    ThreadChanged {
+        agent_id: String,
     },
     ConnectorListResult {
         request_id: String,

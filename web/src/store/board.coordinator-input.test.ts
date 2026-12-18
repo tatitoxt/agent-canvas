@@ -213,6 +213,17 @@ describe("coordinator terminal delivery", () => {
     expect(recovered.map((line) => line.coordinatorReceiptId)).toEqual(["repeat-1", "repeat-2"]);
   });
 
+  it("tracks daemon invalidations for durable conversation views", async () => {
+    const socket = await connect(snapshot("thread-invalidations", "builder"));
+    expect(useBoard.getState().threadRevisions.builder ?? 0).toBe(0);
+    socket.control({ type: "thread_changed", agent_id: "builder" });
+    socket.control({ type: "thread_changed", agent_id: "builder" });
+    socket.control({ type: "thread_changed", agent_id: "other" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useBoard.getState().threadRevisions.builder).toBe(2);
+    expect(useBoard.getState().threadRevisions.other).toBe(1);
+  });
+
   it("routes a project message once and keeps both sides of the exchange scoped", async () => {
     const data = snapshot("project", "builder");
     data.agents[0].command = "codex";

@@ -1,7 +1,8 @@
 import { draftKey } from "./threadDraft";
 import { useBoard } from "./board";
 import { it, expect } from "vitest";
-import { projectDraftBlock, projectThreadBlock, threadEntryKind } from "./projectThread";
+import { durableThreadLines, projectDraftBlock, projectThreadBlock, threadEntryKind } from "./projectThread";
+import type { ThreadEvent } from "../daemon/client";
 
 it("does not treat typed output markers as agent replies", () => {
   expect(threadEntryKind({role: "you", text: "← Builder: done"})).toBe("message");
@@ -35,4 +36,56 @@ it("keeps drafts editable during reconnect but waits for a fresh snapshot to dis
   state.snapshotPending = false;
   expect(projectThreadBlock(state, "cli", "a")).toBe("");
   expect(projectDraftBlock(state, "cli", "b")).not.toBe("");
+});
+
+
+function event(kind: string, body: string, extra: Partial<ThreadEvent> = {}): ThreadEvent {
+  return {
+    event_id: `${kind}-${body}-${extra.request_id ?? "none"}-${extra.seq ?? 1}`,
+    thread_id: "thread-a",
+    seq: extra.seq ?? 1,
+    kind,
+    author: "operator",
+    body,
+    request_id: null,
+    metadata: {},
+    created_at: "2026-12-18T00:00:00Z",
+    ...extra,
+  };
+}
+
+it("reconstructs durable operator and receipt history without inventing model replies", () => {
+  const rows = durableThreadLines([
+    event("operator_input", "Review the README", { seq: 1 }),
+    event("delivery_receipt", "", { seq: 2, request_id: "r1", metadata: { status: "written" } }),
+    event("approval", "", { seq: 3, metadata: { decision: "approved" } }),
+  ], []);
+  expect(rows).toEqual([
+    expect.objectContaining({ role: "you", kind: "message", text: "Review the README" }),
+    expect.objectContaining({ role: "thread", kind: "receipt", text: "Input written to terminal." }),
+    expect.objectContaining({ role: "thread", kind: "receipt", text: "Input approved." }),
+  ]);
+  expect(rows.some((row) => row.kind === "reply" as never)).toBe(false);
+});
+
+it("suppresses durable rows already represented locally, including repeated identical input", () => {
+  const rows = durableThreadLines([
+    event("operator_input", "same", { seq: 1 }),
+    event("operator_input", "same", { seq: 2 }),
+    event("operator_input", "missing", { seq: 3 }),
+    event("delivery_receipt", "", { seq: 4, request_id: "r1", metadata: { status: "held" } }),
+  ], [
+    { role: "you", text: "same", agentId: "a" },
+    { role: "you", text: "same", agentId: "a" },
+    { role: "thread", text: "held", agentId: "a", coordinatorReceiptId: "r1" },
+  ]);
+  expect(rows.map((row) => row.text)).toEqual(["missing"]);
+});
+
+it("does not duplicate the visible task prompt or terminal output as conversation", () => {
+  const rows = durableThreadLines([
+    event("system_input", "Fix the bug", { author: "canvas", seq: 1 }),
+    event("terminal_output", "$ echo should-not-render", { seq: 2 }),
+  ], [], "Fix the bug");
+  expect(rows).toEqual([]);
 });

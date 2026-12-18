@@ -1,7 +1,9 @@
 import { taskFailure } from "../store/taskOutput";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ThreadEvent } from "../daemon/client";
 import { useBoard, type LiveAgent } from "../store/board";
-import { projectDraftBlock, projectMessageError, projectThreadBlock, threadEntryKind } from "../store/projectThread";
+import { getDaemonClient } from "../store/board-connect";
+import { durableThreadLines, projectDraftBlock, projectMessageError, projectThreadBlock, threadEntryKind } from "../store/projectThread";
 import { Icon } from "./icons";
 import { useThreadDraft } from "../store/threadDraft";
 import "./ProjectThread.css";
@@ -16,17 +18,41 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
   const [draft, setDraft] = useThreadDraft(canvas, agent.id);
   const input = useRef<HTMLInputElement>(null);
   const log = useBoard(s => s.threadLog);
+  const connected = useBoard(s => s.connected);
+  const threadRevision = useBoard(s => s.threadRevisions[agent.id] ?? 0);
+  const agentThreadsSupported = useBoard(s => s.agentThreadsSupported);
   const block = useBoard(s => projectThreadBlock(s, agent.id, canvas));
   const draftBlocked = useBoard(s => !!projectDraftBlock(s, agent.id, canvas));
   const [failed, setFailed] = useState(false);
+  const [durable, setDurable] = useState<{ supported: boolean; events: ThreadEvent[] }>({ supported: false, events: [] });
   const scroll = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const lines = useMemo(() => log.filter(line => line.agentId === agent.id), [agent.id, log]);
+  useEffect(() => {
+    const client = getDaemonClient();
+    if (!connected || !agentThreadsSupported || !client?.agentThreadsSupported) {
+      setDurable({ supported: false, events: [] });
+      return;
+    }
+    let cancelled = false;
+    client.threadEvents(agent.id, 0, 200, undefined, client.agentThreadLiveSupported).then((data) => {
+      if (!cancelled) setDurable({ supported: true, events: data.events });
+    }).catch(() => {
+      if (!cancelled) setDurable({ supported: true, events: [] });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [agent.id, agentThreadsSupported, connected, threadRevision]);
+  const durableRows = useMemo(
+    () => durableThreadLines(durable.events, lines, taskPrompt),
+    [durable.events, lines, taskPrompt],
+  );
   const latest = lines.at(-1);
   useLayoutEffect(() => {
     const el = scroll.current;
     if (el && (stickToBottom.current || latest?.role === "you")) el.scrollTop = el.scrollHeight;
-  }, [latest]);
+  }, [latest, durableRows]);
   const error = block || projectMessageError(draft);
   return (
     <section className="cv-project-thread nodrag nopan nowheel nokey" aria-label={`Thread with ${agent.name}`}>
@@ -36,8 +62,8 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
           stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 12;
         }}>
         {taskPrompt && <div data-role="you" data-kind="message">{taskPrompt}</div>}
-        {!lines.length && taskPrompt && <span className="cv-thread-empty">{block || "Waiting for output…"}</span>}
-        {!lines.length && !taskPrompt && <div className="cv-thread-empty">
+        {!lines.length && !durableRows.length && taskPrompt && <span className="cv-thread-empty">{block || "Waiting for output…"}</span>}
+        {!lines.length && !durableRows.length && !taskPrompt && <div className="cv-thread-empty">
           {project ? <strong>What should {agent.name} work on in {project}?</strong>
             : "Messages and delivery updates will appear here."}
           {project && !draft && !draftBlocked && (
@@ -91,6 +117,9 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
             {isPartial ? line.text.slice(partial.length) : isReply ? line.text.slice(reply.length) : line.text}
           </div>;
         })}
+        {durableRows.map((line) => (
+          <div key={line.key} data-role={line.role} data-kind={line.kind}>{line.text}</div>
+        ))}
       </div>
       <form onKeyDown={e => e.stopPropagation()} onSubmit={event => {
         event.preventDefault();
@@ -106,7 +135,7 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
         </button>
       </form>
       <small role="status">{error || (failed ? "Not queued. Check delivery before retrying."
-        : project ? `${project} · ${agent.name} · Via terminal` : "Via terminal · Local history")}</small>
+        : project ? `${project} · ${agent.name} · Via terminal · ${durable.supported ? "Durable" : "Local"} history` : `Via terminal · ${durable.supported ? "Durable" : "Local"} history`)}</small>
     </section>
   );
 }

@@ -709,6 +709,7 @@ fn snapshot_features() -> Vec<String> {
         "plan_task_dependency_cas".to_string(),
         "plan_task_visual_evidence".to_string(),
         "agent_threads".to_string(),
+        "agent_thread_live".to_string(),
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
         "git_ship_paths".to_string(),
@@ -1483,7 +1484,9 @@ pub fn filter_plan_task_data_for_agent(
 fn thread_result_visible(identity: &ControlIdentity, msg: &ServerMsg) -> bool {
     !matches!(
         msg,
-        ServerMsg::ThreadEvents { .. } | ServerMsg::ThreadCleared { .. }
+        ServerMsg::ThreadEvents { .. }
+            | ServerMsg::ThreadCleared { .. }
+            | ServerMsg::ThreadChanged { .. }
     ) || matches!(identity, ControlIdentity::Operator)
 }
 
@@ -2228,13 +2231,23 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             after_seq,
             limit,
             thread_id,
+            tail,
         } => {
-            let response = match orchestrator.store.thread_events_scoped(
-                &agent_id,
-                thread_id.as_deref(),
-                after_seq,
-                limit.unwrap_or(200),
-            ) {
+            let result = if tail {
+                orchestrator.store.thread_events_tail_scoped(
+                    &agent_id,
+                    thread_id.as_deref(),
+                    limit.unwrap_or(200),
+                )
+            } else {
+                orchestrator.store.thread_events_scoped(
+                    &agent_id,
+                    thread_id.as_deref(),
+                    after_seq,
+                    limit.unwrap_or(200),
+                )
+            };
+            let response = match result {
                 Ok(data) => ServerMsg::ThreadEvents {
                     request_id,
                     agent_id,
@@ -2254,6 +2267,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             request_id,
             agent_id,
         } => {
+            let thread_agent_id = agent_id.clone();
             let response = match orchestrator.store.clear_thread_events(&agent_id) {
                 Ok(Some(deleted)) => ServerMsg::ThreadCleared {
                     request_id,
@@ -2274,7 +2288,13 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                     error: Some(error.to_string()),
                 },
             };
+            let cleared = matches!(&response, ServerMsg::ThreadCleared { error: None, deleted, .. } if *deleted > 0);
             orchestrator.emit_control(response);
+            if cleared {
+                orchestrator.emit_control(ServerMsg::ThreadChanged {
+                    agent_id: thread_agent_id,
+                });
+            }
         }
         ClientMsg::DiffDetail { agent_id } => {
             let id = agent_id.clone();
@@ -2596,6 +2616,14 @@ mod tests {
         assert!(!thread_result_visible(
             &ControlIdentity::Agent("agent-1".into()),
             &msg
+        ));
+        let changed = ServerMsg::ThreadChanged {
+            agent_id: "agent-1".into(),
+        };
+        assert!(thread_result_visible(&ControlIdentity::Operator, &changed));
+        assert!(!thread_result_visible(
+            &ControlIdentity::Agent("agent-1".into()),
+            &changed
         ));
     }
 

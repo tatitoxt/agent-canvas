@@ -466,6 +466,19 @@ test("Canvas agent conversations share a PTY with Terminal and open the correct 
     await expect(log).toContainText("input queued by Canvas");
     await expect(log).toContainText("The changes are ready for review.", { timeout: 14_000 });
     await expect(reviewer.getByRole("log")).not.toContainText("sidebar spacing");
+
+    // Durable operator input/delivery history is server-backed. Clearing the
+    // browser's local thread cache must not erase the conversation spine —
+    // while terminal output still must not be misrepresented as a model reply.
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await expect(builder).toBeVisible({ timeout: 10_000 });
+    await builder.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(log).toContainText("Review the sidebar spacing", { timeout: 8_000 });
+    await expect(log).toContainText("Input written to terminal.");
+    await expect(log).not.toContainText("The changes are ready for review.");
+    await expect(builder.getByText("Via terminal · Durable history")).toBeVisible();
+
     await expect(page.getByTestId("command-dock")).toHaveCount(0);
     await expect(page.locator(".terminal-drawer")).toBeHidden();
     await page.screenshot({ path: info.outputPath("canvas-thread.png") });
@@ -480,6 +493,44 @@ test("Canvas agent conversations share a PTY with Terminal and open the correct 
     await expect(review.getByTitle("reload diff for Builder")).toHaveCount(0);
   } finally {
     writeFileSync(ampPath, previous);
+  }
+});
+
+test("durable project threads update live from another operator client", async ({ page }) => {
+  const { port, token } = await boot(page);
+  const ampPath = resolve(stack().home, "bin", "amp");
+  const previous = readFileSync(ampPath, "utf8");
+  let ws: WebSocket | undefined;
+  try {
+    writeFileSync(ampPath, "#!/bin/sh\nprintf 'Live durable session\\n'\nwhile true; do sleep 5; done\n");
+    const builderId = await spawnPreviewAgent(port, token, "LiveBuilder", "http://localhost:5031/");
+    const localCard = page.locator(`.react-flow__node[data-id="${builderId}"] .agent-card`);
+    await expect(localCard).toBeVisible({ timeout: 10_000 });
+    await localCard.getByRole("button", { name: "Chat", exact: true }).click();
+
+    ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    await new Promise<void>((resolveOpen, reject) => {
+      ws!.once("open", () => resolveOpen());
+      ws!.once("error", reject);
+    });
+    ws.send(JSON.stringify({ cmd: "authenticate", token }));
+    const snapshot = await nextJsonMessage(ws, (msg) => msg.type === "snapshot") as ControlMessage & { canvas_id?: string };
+    const data = Buffer.from("Cross-client durable update\r", "utf8").toString("base64");
+    ws.send(JSON.stringify({
+      cmd: "coordinator_input",
+      request_id: `live-thread-${Date.now()}`,
+      canvas_id: snapshot.canvas_id,
+      board_id: "main",
+      agent_id: builderId,
+      data,
+    }));
+
+    const log = localCard.getByRole("log");
+    await expect(log).toContainText("Cross-client durable update", { timeout: 8_000 });
+    await expect(log).toContainText("Input written to terminal.");
+  } finally {
+    writeFileSync(ampPath, previous);
+    ws?.close();
   }
 });
 
