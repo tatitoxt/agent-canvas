@@ -1879,6 +1879,28 @@ impl Store {
             .optional()?)
     }
 
+    /// Recent token rows in any state, newest first. Administrative UIs use
+    /// this to revoke minted credentials; callers must treat the embedded
+    /// token as a live secret and redact it before display.
+    pub fn token_list(&self, limit: usize) -> Result<Vec<TokenRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT token, scope, created_at, expires_at, revoked \
+             FROM tokens ORDER BY created_at DESC, rowid DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get::<_, i64>(4)? != 0,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
     /// The stored row for a token in any state — for mint responses.
     pub fn token_info(&self, token: &str) -> Result<Option<TokenRow>> {
         Ok(self

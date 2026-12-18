@@ -528,6 +528,23 @@ export type LoopDef = {
   last_fired_at?: string | null;
 };
 
+export type MobileTokenRecord = {
+  token: string;
+  scope: "operator" | "observer" | string;
+  created_at: string;
+  expires_at?: string | null;
+  revoked: boolean;
+  active: boolean;
+};
+
+export type MobileNetworkInfo = {
+  bind_host?: string | null;
+  port?: number | null;
+  exposed: boolean;
+  lan_ipv4?: string | null;
+  tailscale_ipv4?: string | null;
+};
+
 export type Handlers = {
   onControl: (msg: ServerMsg) => void;
   onPty: (agentId: string, bytes: Uint8Array) => void;
@@ -546,7 +563,6 @@ export class CanvasClient {
   private handlers: Handlers;
   private token: string;
   private daemonHost: string;
-  private customDaemon: boolean;
   private offlineTerminalNoticeShown = false;
   private offlineControlNoticeShown = false;
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
@@ -589,8 +605,8 @@ export class CanvasClient {
     const explicitDaemon = new URLSearchParams(location.search).get("daemon");
     const daemon = explicitDaemon ?? location.host;
     this.daemonHost = daemon;
-    this.customDaemon = explicitDaemon !== null;
-    this.ws = new WebSocket(`ws://${daemon}/ws`);
+    const wsScheme = location.protocol === "https:" ? "wss" : "ws";
+    this.ws = new WebSocket(`${wsScheme}://${daemon}/ws`);
     this.ws.binaryType = "arraybuffer";
     this.ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
@@ -1113,7 +1129,7 @@ export class CanvasClient {
 
   private vaultHttpUrl(route: string, dir: string, path: string, extra?: Record<string, string>): string {
     const query = new URLSearchParams({ dir, path, ...extra });
-    const base = this.customDaemon ? `http://${this.daemonHost}` : "";
+    const base = this.daemonHttpBase();
     return `${base}/api/${route}?${query}`;
   }
 
@@ -1231,9 +1247,54 @@ export class CanvasClient {
       });
   }
 
+  private daemonHttpBase(): string {
+    const scheme = location.protocol === "https:" ? "https" : "http";
+    return `${scheme}://${this.daemonHost}`;
+  }
+
+  private apiUrl(path: string): string {
+    return `${this.daemonHttpBase()}/api/${path}`;
+  }
+
+  private async apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await fetch(this.apiUrl(path), {
+      ...init,
+      headers: { Authorization: `Bearer ${this.token}`, ...(init?.headers ?? {}) },
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new Error((await response.text()).trim() || `daemon request failed (${response.status})`);
+    }
+    return response.json() as Promise<T>;
+  }
+
+  mobileNetwork(): Promise<MobileNetworkInfo> {
+    return this.apiFetch<MobileNetworkInfo>("network");
+  }
+
+  mobileTokens(): Promise<MobileTokenRecord[]> {
+    return this.apiFetch<{ tokens: MobileTokenRecord[] }>("tokens").then((data) => data.tokens);
+  }
+
+  mobileTokenMint(scope: "operator" | "observer", ttlSecs: number): Promise<MobileTokenRecord> {
+    return this.apiFetch<MobileTokenRecord>("tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope, ttl_secs: ttlSecs }),
+    });
+  }
+
+  async mobileTokenRevoke(token: string): Promise<void> {
+    await this.apiFetch<{ revoked: boolean }>("tokens/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+  }
+
   async artifactAsset(artifactId: string): Promise<string> {
     const query = new URLSearchParams({ id: artifactId });
-    const base = this.customDaemon ? `http://${this.daemonHost}` : "";
+    const base = this.daemonHttpBase();
     const response = await fetch(`${base}/api/artifact-asset?${query}`, {
       headers: { Authorization: `Bearer ${this.token}` },
       cache: "no-store",
@@ -1316,7 +1377,7 @@ export class CanvasClient {
     if (recreateMissing) params.set("recreate_missing", "true");
     let response: Response;
     try {
-      response = await fetch(`http://${this.daemonHost}/api/vault-write?${params.toString()}`, {
+      response = await fetch(`${this.daemonHttpBase()}/api/vault-write?${params.toString()}`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${this.token}`,

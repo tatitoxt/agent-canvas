@@ -11,6 +11,7 @@ import { diagnosticEvents } from "../lib/diagnostics";
 import { Icon } from "./icons";
 import { currentDiagnosticsReport, exportDiagnosticsReport } from "../lib/diagnosticsReport";
 import { KeybindingSettings } from "./KeybindingSettings";
+import { MobilePairingPanel } from "./MobilePairingPanel";
 import "./SettingsPanel.css";
 
 function formatBytes(n: number): string {
@@ -130,7 +131,7 @@ const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
 
 
 
-type SettingsSectionKey = "appearance" | "canvas" | "agents" | "automations" | "integrations" | "notifications" | "system" | "data" | "keyboard";
+type SettingsSectionKey = "appearance" | "canvas" | "agents" | "automations" | "integrations" | "mobile" | "notifications" | "system" | "data" | "keyboard";
 type SettingsGroup = "Workspace" | "Support";
 
 const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: SettingsGroup; icon: string; keywords: string; description: string }[] = [
@@ -139,6 +140,7 @@ const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: Settin
   { key: "agents", label: "Agents", group: "Workspace", icon: "accounts", keywords: "agents cli claude codex gemini account model sign-in detected setup fallback chain workspace launch active exited usage quota named accounts automatic detection", description: "CLI diagnostics, account usage and launch fallbacks." },
   { key: "automations", label: "Automations", group: "Workspace", icon: "automations", keywords: "automations guardrails loops schedules hang unresponsive approval permission policy if a command is not allowed if it stops responding new automation defaults saved automations active loops", description: "Inventory and defaults for new automated runs." },
   { key: "integrations", label: "Integrations", group: "Workspace", icon: "link", keywords: "integrations obsidian vault canvas bridge follow active note capabilities connected apps slack connector posting grants bot token", description: "Local app connections and Obsidian bridge state." },
+  { key: "mobile", label: "Mobile", group: "Workspace", icon: "phone", keywords: "mobile phone pairing qr tailscale lan remote access triage approvals tokens revoke control watch", description: "Pair a phone for authenticated remote triage." },
   { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returned work delegation bubbles history size browser alerts enable notifications system notifications notification center history clear granular", description: "When Siurana can interrupt you outside the canvas." },
   { key: "system", label: "System", group: "Support", icon: "monitor", keywords: "system daemon diagnostics updates app version restart connection copy report download report client mode desktop updates", description: "Daemon health, diagnostics and desktop updates." },
   { key: "data", label: "Data", group: "Support", icon: "memory", keywords: "data backup database snapshot export import restore settings json transfer portable backup portable settings file workspace folder board records large local artifacts interface preferences", description: "Portable backups, database recovery and settings transfer." },
@@ -964,6 +966,12 @@ export function SettingsPanel() {
                   </div>
                 </SettingsSection>
               </>
+            )}
+
+            {hasVisibleSettingsSections && activeSection === "mobile" && (
+              <SettingsSection title="Phone triage" copy="QR pairing uses scoped, expiring, revocable canvasd tokens. The URL fragment keeps the credential out of the document request and referrer chain.">
+                <MobilePairingPanel />
+              </SettingsSection>
             )}
 
             {hasVisibleSettingsSections && activeSection === "notifications" && (

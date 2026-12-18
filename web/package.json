@@ -43,6 +43,7 @@
     "@xyflow/react": "^12.4.4",
     "codemirror": "^6.0.2",
     "html-to-image": "^1.11.13",
+    "qrcode": "1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "zustand": "^5.0.3"
@@ -51,6 +52,7 @@
     "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.0.0",
     "@tauri-apps/cli": "^2.12.6",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.3.4",

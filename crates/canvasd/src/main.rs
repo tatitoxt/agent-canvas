@@ -103,6 +103,9 @@ struct AppState {
     /// cannot be exhausted by connection floods.
     ws_clients: Arc<std::sync::atomic::AtomicUsize>,
     max_ws_clients: usize,
+    /// Actual socket the daemon bound, filled after startup. Pairing UIs need
+    /// the real port because tests and embedded deployments may request port 0.
+    bound_addr: Arc<std::sync::Mutex<Option<SocketAddr>>>,
     /// Upgraded sockets that have not yet sent their first-frame credential.
     /// They are capped separately because the preferred auth path necessarily
     /// accepts the upgrade before the credential is known.
@@ -3418,6 +3421,88 @@ async fn token_revoke(
     }
 }
 
+/// GET /api/tokens — administrative inventory for minted scoped tokens.
+/// Operator-only through auth_middleware. The full token is intentionally
+/// included so the operator can revoke or copy a credential they already
+/// control; browser UI must display only a short hint.
+async fn token_list_http(State(state): State<Arc<AppState>>) -> axum::response::Response {
+    match state.store.token_list(100) {
+        Ok(rows) => {
+            let tokens = rows
+                .into_iter()
+                .map(|(token, scope, created_at, expires_at, revoked)| {
+                    let active = state
+                        .store
+                        .token_active_scope(&token)
+                        .ok()
+                        .flatten()
+                        .is_some();
+                    serde_json::json!({
+                        "token": token,
+                        "scope": scope,
+                        "created_at": created_at,
+                        "expires_at": expires_at,
+                        "revoked": revoked,
+                        "active": active,
+                    })
+                })
+                .collect::<Vec<_>>();
+            Json(serde_json::json!({ "tokens": tokens })).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+fn outbound_ipv4() -> Option<std::net::Ipv4Addr> {
+    use std::net::{Ipv4Addr, UdpSocket};
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0u16)).ok()?;
+    // UDP connect only resolves a route; it does not send traffic. TEST-NET-1
+    // is documentation space, so this is a portable way to learn which local
+    // address the default route would use without contacting a host.
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 80u16)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() => Some(ip),
+        _ => None,
+    }
+}
+
+fn tailscale_ipv4_from_output(output: &str) -> Option<std::net::Ipv4Addr> {
+    output
+        .split_whitespace()
+        .filter_map(|part| part.parse::<std::net::Ipv4Addr>().ok())
+        .find(|ip| ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+}
+
+async fn tailscale_ipv4() -> Option<std::net::Ipv4Addr> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(1),
+        tokio::process::Command::new("tailscale")
+            .args(["ip", "-4"])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    tailscale_ipv4_from_output(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// GET /api/network — pairing hints for the machine's own operator. These
+/// addresses reveal network topology, so the middleware keeps this operator-only.
+async fn network_info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let bound = *state.bound_addr.lock().unwrap();
+    Json(serde_json::json!({
+        "bind_host": bound.map(|addr| addr.ip().to_string()),
+        "port": bound.map(|addr| addr.port()),
+        "exposed": state.exposed,
+        "lan_ipv4": outbound_ipv4().map(|ip| ip.to_string()),
+        "tailscale_ipv4": tailscale_ipv4().await.map(|ip| ip.to_string()),
+    }))
+}
+
 async fn auth_middleware(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
@@ -3438,7 +3523,12 @@ async fn auth_middleware(
         Some(TokenScope::Observer)
             if (req.method() == axum::http::Method::GET
                 || req.method() == axum::http::Method::HEAD)
-                && !req.uri().path().starts_with("/api/github/") =>
+                && !req.uri().path().starts_with("/api/github/")
+                && !req.uri().path().starts_with("/github/")
+                && !req.uri().path().starts_with("/api/tokens")
+                && !req.uri().path().starts_with("/tokens")
+                && req.uri().path() != "/api/network"
+                && req.uri().path() != "/network" =>
         {
             next.run(req).await
         }
@@ -3663,6 +3753,7 @@ async fn main() -> Result<()> {
         ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         max_ws_clients,
+        bound_addr: Arc::new(std::sync::Mutex::new(None)),
     });
 
     let api = Router::new()
@@ -3680,7 +3771,8 @@ async fn main() -> Result<()> {
                 .layer(axum::extract::DefaultBodyLimit::max(68 * 1024 * 1024)),
         )
         .route("/github/{*rest}", get(github_proxy))
-        .route("/tokens", axum::routing::post(token_mint))
+        .route("/network", get(network_info))
+        .route("/tokens", get(token_list_http).post(token_mint))
         .route("/tokens/revoke", axum::routing::post(token_revoke))
         .route(
             "/share",
@@ -3727,6 +3819,7 @@ async fn main() -> Result<()> {
     let requested_addr = SocketAddr::from((host, requested_port));
     let listener = tokio::net::TcpListener::bind(requested_addr).await?;
     let addr = listener.local_addr()?;
+    *state.bound_addr.lock().unwrap() = Some(addr);
     // Agents orchestrate the board themselves via canvasctl — the daemon
     // hands each PTY the address and token it needs to call home.
     state
@@ -4305,6 +4398,7 @@ mod vault_write_asset_sandbox_tests {
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
+            bound_addr: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -4585,6 +4679,7 @@ mod scope_tests {
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
+            bound_addr: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -5027,6 +5122,16 @@ mod exposure_tests {
     use std::path::Path;
     use tower::ServiceExt;
 
+    #[test]
+    fn tailscale_detection_accepts_only_cgnat_ipv4() {
+        assert_eq!(
+            tailscale_ipv4_from_output("100.64.1.2\nfe80::1\n"),
+            Some(std::net::Ipv4Addr::new(100, 64, 1, 2))
+        );
+        assert_eq!(tailscale_ipv4_from_output("192.168.1.2\n"), None);
+        assert_eq!(tailscale_ipv4_from_output("100.32.1.2\n"), None);
+    }
+
     fn state_for_repo(repo: &Path, exposed: bool) -> Arc<AppState> {
         let (events, _) = broadcast::channel(16);
         Arc::new(AppState {
@@ -5057,6 +5162,7 @@ mod exposure_tests {
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
+            bound_addr: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
