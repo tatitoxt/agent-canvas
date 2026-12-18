@@ -343,6 +343,7 @@ impl Store {
         input_bytes: &[u8],
         status: &str,
         message: Option<&str>,
+        input_mode: &str,
     ) -> Result<Vec<ThreadEvent>> {
         anyhow::ensure!(
             matches!(status, "written" | "held" | "denied" | "rejected"),
@@ -378,7 +379,7 @@ impl Store {
                 "operator",
                 text,
                 Some(request_id),
-                json!({ "transport": "coordinator", "lossy": lossy }),
+                json!({ "transport": "coordinator", "input_mode": input_mode, "lossy": lossy }),
             )?);
         }
         events.push(append_event_tx(
@@ -388,7 +389,7 @@ impl Store {
             "canvas",
             message.unwrap_or_default().to_string(),
             Some(request_id),
-            json!({ "status": status }),
+            json!({ "status": status, "input_mode": input_mode }),
         )?);
         tx.commit()?;
         Ok(events)
@@ -644,6 +645,7 @@ mod tests {
                 b"hello durable thread\r",
                 "written",
                 None,
+                "terminal_pty",
             )
             .unwrap();
         drop(store);

@@ -49,8 +49,9 @@ function bumpCount(map: Map<string, number>, key: string, delta: number) {
 
 function receiptText(event: ThreadEvent) {
   const status = typeof event.metadata?.status === "string" ? event.metadata.status : "updated";
+  const promptInput = event.metadata?.input_mode === "prompt_text";
   const label = {
-    written: "Input written to terminal.",
+    written: promptInput ? "Prompt accepted by Canvas." : "Input written to terminal.",
     held: "Input held for approval.",
     denied: "Input denied by policy.",
     rejected: "Input rejected.",

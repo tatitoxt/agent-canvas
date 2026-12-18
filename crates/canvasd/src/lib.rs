@@ -3,6 +3,7 @@
 //! (native commands/events).
 
 pub mod acp;
+pub mod acp_control;
 pub mod acp_conversation;
 pub mod acp_projection;
 pub mod acp_runtime;

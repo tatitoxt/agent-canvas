@@ -24,8 +24,17 @@ describe("Tauri coordinator input receipts", () => {
     const bytes = new TextEncoder().encode("hé\r");
     await expect(client.coordinatorInput("agent-a", "canvas-a", "board-a", bytes)).resolves.toEqual({ status, message: "Receipt from Canvas." });
     expect(tauriMocks.invoke).toHaveBeenCalledWith("coordinator_input", {
-      agentId: "agent-a", canvasId: "canvas-a", boardId: "board-a", requestId: expect.any(String), data: "aMOpDQ==",
+      agentId: "agent-a", canvasId: "canvas-a", boardId: "board-a", requestId: expect.any(String), data: "aMOpDQ==", inputMode: "terminal_pty",
     });
+    client.dispose();
+  });
+
+  it("passes structured prompt mode through the native bridge", async () => {
+    const client = await setup(async () => ({ status: "written" }));
+    await expect(client.coordinatorInput("agent-a", "canvas-a", "board-a", new TextEncoder().encode("explain"), "request-acp", "prompt_text")).resolves.toEqual({ status: "written" });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("coordinator_input", expect.objectContaining({
+      requestId: "request-acp", inputMode: "prompt_text",
+    }));
     client.dispose();
   });
 

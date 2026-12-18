@@ -12,8 +12,8 @@ use crate::agent::{canvas_result_line_for, dirty_file_count, sensitive_line, Age
 use crate::chain::{chain_for_spawn, command_cli, substitute_cli};
 use crate::plan_launch::{plan_tasks_changed_event, prepare_plan_launch, start_plan_launch};
 use crate::protocol::{
-    self, AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, CoordinatorInputStatus,
-    ServerMsg,
+    self, AgentStatus, CoordinatorInputMode, CoordinatorInputReceipt, CoordinatorInputRequest,
+    CoordinatorInputStatus, ServerMsg,
 };
 use crate::store::{CoordinatorInputReservation, Store};
 use base64::Engine;
@@ -273,22 +273,60 @@ pub fn coordinator_input(
                     Some("Agent is no longer on the selected board.".to_string()),
                 )
             } else {
-                match gated_write_disposition_parts(
-                    agents,
-                    pending_inputs,
-                    &request.agent_id,
-                    &bytes,
-                    &emit,
-                ) {
-                    Ok(InputDisposition::Written) => (Written, None),
-                    Ok(InputDisposition::Held) => {
-                        (Held, Some("Waiting for operator approval.".to_string()))
-                    }
-                    Ok(InputDisposition::Denied) => (
-                        Denied,
-                        Some("The automation's approval policy denied this input.".to_string()),
+                let structured = agents.is_acp(&request.agent_id);
+                match (structured, request.input_mode) {
+                    (true, CoordinatorInputMode::TerminalPty) => (
+                        Rejected,
+                        Some(
+                            "Structured ACP agents require prompt_text input, not terminal keystrokes."
+                                .to_string(),
+                        ),
                     ),
-                    Err(error) => (Rejected, Some(error)),
+                    (false, CoordinatorInputMode::PromptText) => (
+                        Rejected,
+                        Some(
+                            "Terminal agents require terminal_pty input, not prompt text.".to_string(),
+                        ),
+                    ),
+                    (true, CoordinatorInputMode::PromptText) => match std::str::from_utf8(&bytes) {
+                        Err(_) => (
+                            Rejected,
+                            Some("Prompt text was not valid UTF-8.".to_string()),
+                        ),
+                        Ok(text) if text.trim().is_empty() => (
+                            Rejected,
+                            Some("The message is empty.".to_string()),
+                        ),
+                        Ok(text) => match agents.write_prompt(
+                            &request.agent_id,
+                            text,
+                            Some(request.request_id.clone()),
+                        ) {
+                            Ok(()) => (Written, None),
+                            Err(error) => (Rejected, Some(error.to_string())),
+                        },
+                    },
+                    (false, CoordinatorInputMode::TerminalPty) => {
+                        match gated_write_disposition_parts(
+                            agents,
+                            pending_inputs,
+                            &request.agent_id,
+                            &bytes,
+                            &emit,
+                        ) {
+                            Ok(InputDisposition::Written) => (Written, None),
+                            Ok(InputDisposition::Held) => {
+                                (Held, Some("Waiting for operator approval.".to_string()))
+                            }
+                            Ok(InputDisposition::Denied) => (
+                                Denied,
+                                Some(
+                                    "The automation's approval policy denied this input.".to_string(),
+                                ),
+                            ),
+                            Err(error) => (Rejected, Some(error)),
+                        }
+                    }
                 }
             }
         }
@@ -307,6 +345,10 @@ pub fn coordinator_input(
         input_bytes,
         saved_status,
         message.as_deref(),
+        match request.input_mode {
+            CoordinatorInputMode::TerminalPty => "terminal_pty",
+            CoordinatorInputMode::PromptText => "prompt_text",
+        },
     ) {
         Ok(events) if !events.is_empty() => {
             emit(ServerMsg::ThreadChanged {
@@ -318,6 +360,13 @@ pub fn coordinator_input(
             tracing::warn!(%error, "could not finalize coordinator input receipt and durable thread events");
             return unconfirmed();
         }
+    }
+    if status == Written && agents.is_acp(&request.agent_id) {
+        emit(ServerMsg::Status {
+            agent_id: request.agent_id.clone(),
+            status: AgentStatus::Working,
+            source: crate::protocol::StatusSource::Process,
+        });
     }
     CoordinatorInputReceipt { status, message }
 }
@@ -927,9 +976,13 @@ impl Orchestrator {
                                 let target = new_id.clone();
                                 (watcher.spawner)(Box::pin(async move {
                                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                                    let mut data = text.into_bytes();
-                                    data.push(b'\r');
-                                    delayed.gated_write(&target, &data);
+                                    if delayed.agents.is_acp(&target) {
+                                        let _ = delayed.agents.write_prompt(&target, &text, None);
+                                    } else {
+                                        let mut data = text.into_bytes();
+                                        data.push(b'\r');
+                                        delayed.gated_write(&target, &data);
+                                    }
                                 }));
                             }
                             // A delegation awaiting this child's result moves to
@@ -1440,12 +1493,16 @@ impl Orchestrator {
             let target = id.clone();
             (self.spawner)(Box::pin(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                let mut data = text.into_bytes();
-                data.push(b'\r');
-                // Initial prompts use the same supervised destructive-input
-                // gate as typed input; a held prompt can then only be released
-                // by the native UI.
-                let _ = delayed.gated_write(&target, &data);
+                if delayed.agents.is_acp(&target) {
+                    let _ = delayed.agents.write_prompt(&target, &text, None);
+                } else {
+                    let mut data = text.into_bytes();
+                    data.push(b'\r');
+                    // Initial prompts use the same supervised destructive-input
+                    // gate as typed input; a held prompt can then only be released
+                    // by the native UI.
+                    let _ = delayed.gated_write(&target, &data);
+                }
             }));
         }
         // Normal spawns register nothing beyond what spawn already did —
@@ -1604,12 +1661,16 @@ impl Orchestrator {
             let target = id.clone();
             (self.spawner)(Box::pin(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                let mut data = text.into_bytes();
-                data.push(b'\r');
-                // Delegated briefs are usually agent-authored. They must pass
-                // the same supervised destructive-input gate as typed input;
-                // a held brief can then only be released by the native UI.
-                let _ = delayed.gated_write(&target, &data);
+                if delayed.agents.is_acp(&target) {
+                    let _ = delayed.agents.write_prompt(&target, &text, None);
+                } else {
+                    let mut data = text.into_bytes();
+                    data.push(b'\r');
+                    // Delegated briefs are usually agent-authored. They must pass
+                    // the same supervised destructive-input gate as typed input;
+                    // a held brief can then only be released by the native UI.
+                    let _ = delayed.gated_write(&target, &data);
+                }
             }));
         }
         let wt = self
@@ -2512,5 +2573,200 @@ mod resume_tests {
             .output()
             .unwrap();
         assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+    }
+
+    #[tokio::test]
+    async fn acp_prompt_round_trip_persists_atomic_receipt_and_structured_reply() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-qm", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let fixture = temp.path().join("acp-fixture.py");
+        std::fs::write(
+            &fixture,
+            r#"#!/usr/bin/env python3
+import json, sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    def send(value):
+        sys.stdout.write(json.dumps(value) + "\n")
+        sys.stdout.flush()
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1,"agentCapabilities":{}}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"fixture-session"}})
+    elif method == "session/prompt":
+        send({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":"fixture-session",
+            "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"structured answer"}}
+        }})
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn"}})
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let store = Arc::new(Store::open(&root).unwrap());
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            root.clone(),
+            tokio_task_spawner(),
+        );
+        let control_events = orchestrator.control_sender();
+        crate::acp_control::start_acp_control_plane(store.clone(), &agents, move |message| {
+            let _ = control_events.send(message);
+        })
+        .unwrap();
+
+        let command = format!("acp:{}", fixture.to_string_lossy());
+        let (agent_id, _, ready) = orchestrator
+            .spawn(
+                "acp fixture",
+                &command,
+                ".",
+                None,
+                "auto",
+                None,
+                None,
+                None,
+                None,
+                Some(vec![command.clone()]),
+                None,
+                true,
+                false,
+            )
+            .unwrap();
+        let _ = ready.send(());
+        assert!(agents.is_acp(&agent_id));
+
+        let request = crate::protocol::CoordinatorInputRequest {
+            request_id: "acp-req-1".to_string(),
+            canvas_id: store.canvas_id().to_string(),
+            board_id: "main".to_string(),
+            agent_id: agent_id.clone(),
+            data: base64::engine::general_purpose::STANDARD.encode("hello fixture"),
+            input_mode: crate::protocol::CoordinatorInputMode::PromptText,
+        };
+        let receipt = orchestrator.coordinator_input(&request);
+        assert_eq!(receipt.status, CoordinatorInputStatus::Written);
+
+        let mut kinds = Vec::new();
+        for _ in 0..200 {
+            let data = store.thread_events(&agent_id, None, 50).unwrap();
+            kinds = data
+                .events
+                .iter()
+                .map(|event| event.kind.clone())
+                .collect::<Vec<_>>();
+            if kinds.iter().any(|kind| kind == "model_message") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            kinds,
+            vec!["operator_input", "delivery_receipt", "model_message"]
+        );
+        let data = store.thread_events(&agent_id, None, 50).unwrap();
+        assert_eq!(data.events[0].body, "hello fixture");
+        assert_eq!(data.events[2].body, "structured answer");
+        assert!(data
+            .events
+            .iter()
+            .all(|event| event.request_id.as_deref() == Some("acp-req-1")));
+        let thread = data.thread.unwrap();
+        assert_eq!(thread.provider.as_deref(), Some("acp"));
+        assert_eq!(thread.session_ref.as_deref(), Some("fixture-session"));
+        let session = store.agent_session(&agent_id).unwrap().unwrap();
+        assert_eq!(session.strategy, "acp-v1");
+        assert_eq!(
+            serde_json::to_value(&session).unwrap()["capabilities"]["input"],
+            "acp_prompt"
+        );
+
+        let fast_request = crate::protocol::CoordinatorInputRequest {
+            request_id: "acp-req-fast".to_string(),
+            canvas_id: store.canvas_id().to_string(),
+            board_id: "main".to_string(),
+            agent_id: agent_id.clone(),
+            data: base64::engine::general_purpose::STANDARD.encode("hello again"),
+            input_mode: crate::protocol::CoordinatorInputMode::PromptText,
+        };
+        let fast_receipt = orchestrator.coordinator_input(&fast_request);
+        assert_eq!(fast_receipt.status, CoordinatorInputStatus::Written);
+        for _ in 0..200 {
+            let data = store.thread_events(&agent_id, None, 50).unwrap();
+            if data
+                .events
+                .iter()
+                .filter(|event| event.kind == "model_message")
+                .count()
+                == 2
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let data = store.thread_events(&agent_id, None, 50).unwrap();
+        assert_eq!(
+            data.events
+                .iter()
+                .map(|event| event.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "operator_input",
+                "delivery_receipt",
+                "model_message",
+                "operator_input",
+                "delivery_receipt",
+                "model_message"
+            ]
+        );
+        assert_eq!(data.events[3].body, "hello again");
+        assert_eq!(data.events[3].request_id.as_deref(), Some("acp-req-fast"));
+        assert_eq!(data.events[5].request_id.as_deref(), Some("acp-req-fast"));
+
+        let rejected = orchestrator.coordinator_input(&crate::protocol::CoordinatorInputRequest {
+            request_id: "acp-req-2".to_string(),
+            input_mode: crate::protocol::CoordinatorInputMode::TerminalPty,
+            data: base64::engine::general_purpose::STANDARD.encode("echo bad\r"),
+            ..request
+        });
+        assert_eq!(rejected.status, CoordinatorInputStatus::Rejected);
+        orchestrator
+            .confirm_destructive(&agent_id, "forget")
+            .unwrap();
     }
 }

@@ -168,7 +168,12 @@ outcome, correlated by `request_id` with `coordinator_input_receipts`), and
 `approval` (the later operator decision for held input). Coordinator receipt
 finalization and its thread events commit in one SQLite transaction, so a
 reconnect cannot find a durable receipt whose conversation events were lost.
-Terminal output is not represented as a model reply. `thread_changed` is an
+`coordinator_input` defaults to `input_mode: terminal_pty`. A structured ACP
+agent requires `input_mode: prompt_text`; terminal agents reject prompt text and
+ACP agents reject raw terminal keystrokes. Prompt text must be valid non-empty
+UTF-8 and is passed to the provider without a synthetic Enter key. The durable
+operator-input and receipt metadata record the input mode. Terminal output is
+not represented as a model reply. `thread_changed` is an
 operator-only metadata invalidation (`agent_id`) emitted after recorded thread
 events change; clients page authoritative bodies through `thread_events_read`
 rather than trusting terminal echo. `canvasctl thread show` reads the same
@@ -202,7 +207,9 @@ exact restoration. OpenCode declares only `provider_continuation` because its
 continuation command does not prove which provider session will be selected.
 Unknown or future adapter versions downgrade to `none`. Until a provider
 exposes stable structured events, terminal scrollback remains output transport
-and is never promoted into a model-reply event.
+and is never promoted into a model-reply event. The explicit ACP transport is
+the first exception: an `acp-v1` descriptor declares input `acp_prompt`, output
+`structured_acp`, and restore `none` until load/resume selection is implemented.
 
 ### ACP v1 probe and runtime
 
@@ -269,11 +276,15 @@ bounded durable drafts for exactly one operator turn. The control plane remains
 responsible for operator-input persistence, receipt finalization, atomic SQLite
 insertion, and `thread_changed` invalidation.
 
-This is still not wired as a board-agent transport. Board agents continue to use
-terminal transport, and production ACP output is not written into durable
-threads until the runtime/thread integration lands. The projection contract and
-UI rendering already exist so that integration does not need to invent event
-semantics while touching process lifecycle.
+Board agents can now opt into that service explicitly with a command of the
+form `acp:<agent command>` (for example `acp:gemini --acp`). This is still an
+experimental transport, not automatic provider selection: every such launch
+starts a fresh stable-v1 provider session (`restore` remains `none`), terminal
+scrollback is absent by design, and structured replies are written only by the
+single process control-plane consumer. Operator chat/steering uses
+`prompt_text`; the raw PTY writer is disabled. ACP permission requests are
+conservatively rejected, or the turn is cancelled when no exact reject option is
+advertised, until the Canvas approval-policy bridge lands.
 
 ### Kanban notes, vault, memory, artifacts
 

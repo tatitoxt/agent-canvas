@@ -201,7 +201,12 @@ export function StatusBars({ color }: { color: string }) {
 
 function AgentTaskLine({ agentId, status, staticTask }: { agentId?: string; status: AgentNodeData["status"]; staticTask?: string }) {
   const activityLine = useBoard((s) => (agentId ? s.activityLines[agentId] : undefined));
-  const task = staticTask ?? (status === "done" ? "session ended — transcript" : (activityLine ?? "live PTY — click to open"));
+  const structuredAcp = useBoard((s) => {
+    const agent = agentId ? s.agents[agentId] : undefined;
+    return agent?.session?.capabilities?.input === "acp_prompt" || agent?.command?.trimStart().startsWith("acp:") === true;
+  });
+  const liveLabel = structuredAcp ? "structured ACP · use Chat" : "live PTY — click to open";
+  const task = staticTask ?? (status === "done" ? "session ended — transcript" : (activityLine ?? liveLabel));
   return (
     <div
       data-testid="agent-card-task"
@@ -687,7 +692,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             window.clearTimeout(steeringTimer.current);
             submitting.current = true;
             setSteeringState("sending");
-            const receipt = await useBoard.getState().submitInstruction(data.id!, new TextEncoder().encode(`${message}\r`));
+            const receipt = await useBoard.getState().submitInstruction(data.id!, new TextEncoder().encode(message));
             submitting.current = false;
             if (receipt !== "written" && receipt !== "held") {
               setSteeringState("failed");

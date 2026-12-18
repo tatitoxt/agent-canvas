@@ -6,7 +6,7 @@
 //! events. Process lifecycle, newline JSON-RPC framing, session routing, and
 //! restore replay ordering stay inside the official ACP SDK.
 
-use crate::acp::{acp_agent, acp_internal, acp_json, push_stderr_tail, AcpRestoreMode};
+use crate::acp::{acp_agent_with_env, acp_internal, acp_json, push_stderr_tail, AcpRestoreMode};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, Implementation, InitializeRequest, PermissionOption, PermissionOptionKind,
@@ -33,6 +33,7 @@ pub struct AcpRuntimeConfig {
     pub restore: AcpRestoreMode,
     pub session_id: Option<String>,
     pub startup_timeout: Duration,
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -149,7 +150,7 @@ impl AcpRuntime {
         config: AcpRuntimeConfig,
         events: mpsc::UnboundedSender<AcpRuntimeEvent>,
     ) -> Result<Self> {
-        let agent = acp_agent(&config.command)?;
+        let agent = acp_agent_with_env(&config.command, &config.env)?;
         let stderr_buffer = Arc::new(Mutex::new(Vec::new()));
         let debug_buffer = Arc::clone(&stderr_buffer);
         let agent = agent.with_debug(move |line, direction| {
@@ -862,6 +863,7 @@ for line in sys.stdin:
             restore: AcpRestoreMode::New,
             session_id: None,
             startup_timeout: Duration::from_secs(5),
+            env: Vec::new(),
         }
     }
 

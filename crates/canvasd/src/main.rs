@@ -1057,9 +1057,13 @@ fn spawn_agent_inner(
                                 // gated_write, not raw input: a supervised
                                 // automation that falls back keeps its
                                 // approval gate on the replacement too.
-                                let mut data = text.into_bytes();
-                                data.push(b'\r');
-                                gated_write(&st4, &target, &data);
+                                if st4.agents.is_acp(&target) {
+                                    let _ = st4.agents.write_prompt(&target, &text, None);
+                                } else {
+                                    let mut data = text.into_bytes();
+                                    data.push(b'\r');
+                                    gated_write(&st4, &target, &data);
+                                }
                             });
                         }
                         // A delegation awaiting this child's result moves to
@@ -3871,6 +3875,19 @@ async fn main() -> Result<()> {
         max_ws_clients,
         bound_addr: Arc::new(std::sync::Mutex::new(None)),
     });
+
+    {
+        let control_events = state.events.clone();
+        if let Err(error) = canvasd::acp_control::start_acp_control_plane(
+            state.store.clone(),
+            &state.agents,
+            move |message| {
+                let _ = control_events.send(Event::Control(message));
+            },
+        ) {
+            warn!(%error, "ACP control plane unavailable");
+        }
+    }
 
     let api = Router::new()
         .route("/health", get(health))

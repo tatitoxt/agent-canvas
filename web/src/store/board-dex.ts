@@ -9,7 +9,7 @@ type DexSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<Bo
 type DexGet = () => BoardState;
 
 type DexSliceDeps = {
-  coordinatorInput: (agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId?: string) => Promise<CoordinatorInputResult>;
+  coordinatorInput: (agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId?: string, inputMode?: "terminal_pty" | "prompt_text") => Promise<CoordinatorInputResult>;
   activeReplyWatches: Map<string, () => void>;
   reserveAgentName: (base: string, existing: Set<string>) => string;
   clearPendingAgentName: (name: string, requestId?: string) => void;
@@ -61,6 +61,9 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     ANSI_RX,
   } = deps;
 
+  const usesAcpPrompt = (agent: LiveAgent): boolean =>
+    agent.session?.capabilities?.input === "acp_prompt" || agent.command?.trimStart().startsWith("acp:") === true;
+
   const submitInput = (
     post: (text: string, agentId?: string, receiptId?: string) => void,
     agent: LiveAgent,
@@ -68,6 +71,7 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     text: string,
     payload: Uint8Array,
     onReceipt?: (receipt: CoordinatorInputResult) => void,
+    inputMode: "terminal_pty" | "prompt_text" = "terminal_pty",
   ): boolean => {
     const id = agent.id;
     const before = get().ptyBuffers[id];
@@ -90,6 +94,11 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     };
     const canvasId = get().canvasId;
     if (!get().coordinatorInputAckSupported || canvasId === null) {
+      if (inputMode === "prompt_text") {
+        post(`${label}: structured ACP input requires the current Canvas control channel.`, id);
+        onReceipt?.({ status: "rejected", message: "structured input requires coordinator receipts" });
+        return true;
+      }
       if (!get().sendInput(id, payload)) return false;
       activeReplyWatches.get(id)?.();
       startWatch();
@@ -105,7 +114,7 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     const requestId = coordinatorInputRequestId();
     const boardId = agent.board_id ?? "main";
     const tracked = rememberCoordinatorReceipt(canvasId, { requestId, agentId: id, boardId, label });
-    void coordinatorInput(id, canvasId, boardId, payload, requestId).then((receipt) => {
+    void coordinatorInput(id, canvasId, boardId, payload, requestId, inputMode).then((receipt) => {
       if (tracked && !pendingCoordinatorReceipts(canvasId).some((receipt) => receipt.requestId === requestId)) {
         onReceipt?.({ status: "unconfirmed", message: "delivery receipt expired before the terminal answered" });
         return;
@@ -114,7 +123,9 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
       const detail = receipt.message ? ` ${receipt.message}` : "";
       switch (receipt.status) {
         case "written":
-          if (get().canvasId === canvasId) {
+          if (inputMode === "prompt_text") {
+            post(`${label}: prompt accepted by Canvas; structured replies appear in the durable thread.`, id, requestId);
+          } else if (get().canvasId === canvasId) {
             post(`${label}: input queued by Canvas; collecting reply.`, id, requestId);
             startWatch();
           } else {
@@ -177,7 +188,9 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
       post(`${agent.name}: awaiting a delivery receipt for the previous input.`, agentId);
       return false;
     }
-    return submitInput(post, agent, agent.name, input, new TextEncoder().encode(`${input}\r`), onReceipt);
+    const structured = usesAcpPrompt(agent);
+    const payload = new TextEncoder().encode(structured ? input : `${input}\r`);
+    return submitInput(post, agent, agent.name, input, payload, onReceipt, structured ? "prompt_text" : "terminal_pty");
   },
   commandAgents: (orchId, text) => {
     const cur = get().orchestrators[orchId];
@@ -270,7 +283,6 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
       post("daemon is offline — message not sent; reconnect and try again");
       return;
     }
-    const payload = new TextEncoder().encode(`${input}\r`);
     // Broadcast to wired consoles + every agent this orchestrator spawned.
     const targets = new Set(cur.wired);
     for (const e of Object.values(get().edges))
@@ -287,7 +299,9 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     let accepted = 0;
     for (const aid of liveTargets) {
       const agent = get().agents[aid];
-      if (agent && submitInput(post, agent, agent.name, input, payload)) accepted += 1;
+      const structured = agent ? usesAcpPrompt(agent) : false;
+      const targetPayload = new TextEncoder().encode(structured ? input : `${input}\r`);
+      if (agent && submitInput(post, agent, agent.name, input, targetPayload, undefined, structured ? "prompt_text" : "terminal_pty")) accepted += 1;
       else failedTargets.push(agent?.name ?? aid);
     }
     const failures = failedTargets.length ? `; not sent to: ${failedTargets.join(", ")}` : "";
@@ -408,12 +422,21 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
         if (!msg) reply(`@all needs a message`);
         else if (!live.length) reply("no live agents on this board");
         else {
-          // Interactive PTYs submit with CR. LF is Ctrl+J in raw mode and
-          // can insert a newline without executing the requested message.
-          const payload = new TextEncoder().encode(msg + "\r");
-          const sent = live.filter((a) =>
-            submitInput(reply, a, `Terminal ${boardAgents.indexOf(a) + 1}`, msg, payload)
-          );
+          const sent = live.filter((a) => {
+            const structured = usesAcpPrompt(a);
+            // Interactive PTYs submit with CR. Structured ACP prompts are
+            // natural-language text and must not receive a synthetic Enter.
+            const payload = new TextEncoder().encode(structured ? msg : msg + "\r");
+            return submitInput(
+              reply,
+              a,
+              `Terminal ${boardAgents.indexOf(a) + 1}`,
+              msg,
+              payload,
+              undefined,
+              structured ? "prompt_text" : "terminal_pty",
+            );
+          });
           if (!sent.length) {
             reply("terminal connection is offline; message not sent");
             return;
@@ -469,7 +492,9 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
         if (!msg) reply(`@${label || target.name} needs a message`);
         else {
           const name = label || target.name;
-          if (!submitInput(reply, target, name, msg, new TextEncoder().encode(msg + "\r"))) {
+          const structured = usesAcpPrompt(target);
+          const payload = new TextEncoder().encode(structured ? msg : msg + "\r");
+          if (!submitInput(reply, target, name, msg, payload, undefined, structured ? "prompt_text" : "terminal_pty")) {
             reply("terminal connection is offline; message not sent");
             return;
           }

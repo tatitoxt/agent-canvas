@@ -1986,6 +1986,7 @@ async fn canvasctl_thread_show_and_clear_are_operator_only_and_explicit() {
             b"inspect the workspace\r",
             "written",
             None,
+            "terminal_pty",
         )
         .unwrap();
 

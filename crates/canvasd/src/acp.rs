@@ -110,6 +110,12 @@ pub(crate) fn acp_agent(command: &str) -> Result<AcpAgent> {
     AcpAgent::from_str(command).map_err(|error| anyhow::anyhow!("invalid agent command: {error}"))
 }
 
+pub(crate) fn acp_agent_with_env(command: &str, env: &[(String, String)]) -> Result<AcpAgent> {
+    let agent = acp_agent(command)?;
+    let config = agent.config().clone().envs(env.iter().cloned());
+    Ok(AcpAgent::new(config))
+}
+
 pub(crate) fn acp_internal(message: impl Into<String>) -> AcpError {
     AcpError::new(AcpErrorCode::INTERNAL_ERROR, message)
 }

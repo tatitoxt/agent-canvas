@@ -781,6 +781,18 @@ pub fn router_with_connector_service(
     auth: ControlAuth,
     connector_service: Option<ConnectorService>,
 ) -> Router {
+    {
+        let control_events = orchestrator.control_sender();
+        if let Err(error) = crate::acp_control::start_acp_control_plane(
+            orchestrator.store.clone(),
+            &orchestrator.agents,
+            move |message| {
+                let _ = control_events.send(message);
+            },
+        ) {
+            tracing::warn!(%error, "ACP control plane unavailable");
+        }
+    }
     Router::new()
         .route("/ws", get(ws_handler))
         .with_state(ControlSocketState {
