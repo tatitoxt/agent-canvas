@@ -34,6 +34,19 @@ function nextJsonMessage(ws: WebSocket, predicate: (msg: ControlMessage) => bool
   });
 }
 
+async function killAgent(port: number, token: string, agentId: string) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+  await new Promise<void>((resolveOpen, reject) => {
+    ws.once("open", () => resolveOpen());
+    ws.once("error", reject);
+  });
+  ws.send(JSON.stringify({ cmd: "authenticate", token }));
+  await nextJsonMessage(ws, (msg) => msg.type === "snapshot");
+  ws.send(JSON.stringify({ cmd: "confirm_destructive", agent_id: agentId, action: "kill" }));
+  await nextJsonMessage(ws, (msg) => msg.type === "status" && msg.agent_id === agentId && (msg as { status?: string }).status === "exited", 8_000);
+  ws.close();
+}
+
 async function spawnAcpAgent(port: number, token: string, name: string, command: string) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
   await new Promise<void>((resolveOpen, reject) => {
@@ -105,6 +118,35 @@ test("structured ACP agents round-trip prompt text into the durable thread", asy
   await expect(page.locator(".terminal-drawer .xterm")).toHaveCount(0);
   await expect(page.getByTestId("structured-acp-notice")).toContainText("no terminal scrollback");
   await reloadedCard.screenshot({ path: info.outputPath("acp-roundtrip.png") });
+});
+
+test("ACP fresh sessions stay available when the provider cannot restore", async ({ page }, info) => {
+  const { port, token } = await boot(page);
+  const name = `acp-fresh-${Date.now()}`;
+  const agentId = await spawnAcpAgent(port, token, name, "acp:acp-fixture");
+  const card = page.locator(`.react-flow__node[data-id="${agentId}"] .agent-card`);
+  await expect(card).toBeVisible({ timeout: 10_000 });
+
+  await killAgent(port, token, agentId);
+  await card.locator("[title='Open terminal']").evaluate((element: HTMLButtonElement) => element.click());
+  const drawer = page.locator(".terminal-drawer");
+  await expect(drawer).toBeVisible({ timeout: 8_000 });
+  await expect(drawer.getByRole("button", { name: "continue", exact: true })).toHaveCount(0);
+  const freshButton = drawer.getByRole("button", { name: "new session", exact: true });
+  await expect(freshButton).toBeVisible();
+  await expect(freshButton).toHaveAttribute("title", /new provider conversation/);
+  await drawer.hover();
+  await expect(freshButton).toBeVisible();
+  const drawerBox = await drawer.boundingBox();
+  const freshBox = await freshButton.boundingBox();
+  expect(drawerBox).not.toBeNull();
+  expect(freshBox).not.toBeNull();
+  expect(freshBox!.x).toBeGreaterThanOrEqual(drawerBox!.x - 1);
+  expect(freshBox!.x + freshBox!.width).toBeLessThanOrEqual(drawerBox!.x + drawerBox!.width + 1);
+  await drawer.screenshot({ path: info.outputPath("acp-fresh-without-restore.png") });
+
+  await freshButton.click();
+  await expect(drawer.getByRole("button", { name: "kill", exact: true })).toBeVisible({ timeout: 10_000 });
 });
 
 test("ACP permission requests use exact provider options and persist their decision", async ({ page }, info) => {

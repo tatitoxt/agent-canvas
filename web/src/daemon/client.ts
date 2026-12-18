@@ -509,6 +509,7 @@ export type ServerMsg =
   | { type: "thread_events"; request_id: string; agent_id: string; data?: ThreadEventsData | null; error?: string | null }
   | { type: "thread_cleared"; request_id: string; agent_id: string; deleted: number; error?: string | null }
   | { type: "thread_changed"; agent_id: string }
+  | { type: "session_updated"; agent_id: string; session: SessionDescriptor }
   | { type: "delegation_reassigned"; edge_id: string; previous_to: string; to: string }
   | { type: "result"; edge_id: string; summary: string; files?: number }
   | { type: "delegation_failed"; edge_id: string }

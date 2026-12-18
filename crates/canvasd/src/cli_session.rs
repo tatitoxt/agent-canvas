@@ -82,12 +82,17 @@ impl SessionDescriptor {
                 _ => RestoreConfidence::None,
             }
         };
-        if self.strategy == "acp-v1" {
+        if matches!(
+            self.strategy.as_str(),
+            "acp-v1" | "acp-v1-restore" | "acp-v1-no-restore"
+        ) {
             return AdapterCapabilities {
                 input: InputCapability::AcpPrompt,
-                // The session id is exact metadata, but resume/load selection is
-                // not wired yet, so do not overstate restoration confidence.
-                restore: RestoreConfidence::None,
+                restore: if self.strategy == "acp-v1-restore" && self.session_id.is_some() {
+                    RestoreConfidence::ExactSession
+                } else {
+                    RestoreConfidence::None
+                },
                 output: OutputCapability::StructuredAcp,
             };
         }
@@ -125,7 +130,27 @@ pub struct PreparedSession {
 /// Bind exact provider invocations to a host-generated ID or a documented
 /// provider continuation strategy.
 pub fn prepare_session(command: &str) -> Option<PreparedSession> {
-    match command.trim() {
+    let trimmed = command.trim();
+    if trimmed
+        .strip_prefix("acp:")
+        .is_some_and(|rest| !rest.trim().is_empty())
+    {
+        return Some(PreparedSession {
+            launch_command: trimmed.to_string(),
+            display_command: trimmed.to_string(),
+            descriptor: SessionDescriptor {
+                provider: "acp".to_string(),
+                adapter_version: 1,
+                // The provider only returns its opaque session id after
+                // initialize/session/new. Persisting the unclassified adapter
+                // row now prevents a failed fresh launch from resurrecting the
+                // superseded provider reference.
+                session_id: None,
+                strategy: "acp-v1".to_string(),
+            },
+        });
+    }
+    match trimmed {
         "claude" => {
             let id = uuid::Uuid::new_v4().to_string();
             Some(PreparedSession {
@@ -181,6 +206,28 @@ pub fn prepare_session(command: &str) -> Option<PreparedSession> {
     }
 }
 
+/// Opaque provider session reference eligible for an ACP auto-restore attempt.
+/// Even `acp-v1-no-restore` is only a cached confidence classification, not a
+/// permanent capability verdict: the runtime re-inspects capabilities on every
+/// startup, so an upgraded provider can begin exact restoration later.
+pub fn acp_restore_session_id(session: Option<&SessionDescriptor>) -> Option<String> {
+    let session = session?;
+    if session.provider != "acp"
+        || session.adapter_version != 1
+        || !matches!(
+            session.strategy.as_str(),
+            "acp-v1" | "acp-v1-restore" | "acp-v1-no-restore"
+        )
+    {
+        return None;
+    }
+    session
+        .session_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && id.len() <= 512)
+        .map(str::to_string)
+}
+
 /// Return the documented interactive resume command for a known invocation.
 pub fn resume_command(command: &str) -> Option<&'static str> {
     match command.trim() {
@@ -199,6 +246,12 @@ pub fn resume_session_command(
     if let Some(session) = session {
         if session.adapter_version != 1 {
             return None;
+        }
+        if command.trim_start().starts_with("acp:")
+            && session.strategy != "acp-v1-no-restore"
+            && acp_restore_session_id(Some(session)).is_some()
+        {
+            return Some(command.trim().to_string());
         }
         return match (session.provider.as_str(), session.strategy.as_str()) {
             ("claude-code", "explicit-id") => session
@@ -228,8 +281,8 @@ pub fn resume_session_command(
 #[cfg(test)]
 mod tests {
     use super::{
-        prepare_session, resume_command, resume_session_command, RestoreConfidence,
-        SessionDescriptor,
+        acp_restore_session_id, prepare_session, resume_command, resume_session_command,
+        RestoreConfidence, SessionDescriptor,
     };
 
     #[test]
@@ -331,6 +384,60 @@ mod tests {
             })
         )
         .is_none());
+    }
+
+    #[test]
+    fn prepares_unclassified_acp_adapter_without_inventing_a_provider_session() {
+        assert!(prepare_session("acp:").is_none());
+        let prepared = prepare_session("acp:codex-acp").unwrap();
+        assert_eq!(prepared.launch_command, "acp:codex-acp");
+        assert_eq!(prepared.display_command, "acp:codex-acp");
+        assert_eq!(prepared.descriptor.provider, "acp");
+        assert_eq!(prepared.descriptor.adapter_version, 1);
+        assert_eq!(prepared.descriptor.session_id, None);
+        assert_eq!(prepared.descriptor.strategy, "acp-v1");
+        assert_eq!(
+            prepared.descriptor.capabilities().restore,
+            RestoreConfidence::None
+        );
+    }
+
+    #[test]
+    fn acp_restore_capability_is_exact_only_after_provider_capability_classification() {
+        let mut descriptor = SessionDescriptor {
+            provider: "acp".into(),
+            adapter_version: 1,
+            session_id: Some("opaque-provider-session".into()),
+            strategy: "acp-v1".into(),
+        };
+        assert_eq!(
+            acp_restore_session_id(Some(&descriptor)).as_deref(),
+            Some("opaque-provider-session")
+        );
+        assert_eq!(descriptor.capabilities().restore, RestoreConfidence::None);
+
+        descriptor.strategy = "acp-v1-restore".into();
+        assert_eq!(
+            descriptor.capabilities().restore,
+            RestoreConfidence::ExactSession
+        );
+        assert_eq!(
+            resume_session_command("acp:codex-acp", Some(&descriptor)),
+            Some("acp:codex-acp".to_string())
+        );
+
+        descriptor.strategy = "acp-v1-no-restore".into();
+        assert_eq!(
+            acp_restore_session_id(Some(&descriptor)).as_deref(),
+            Some("opaque-provider-session")
+        );
+        assert_eq!(descriptor.capabilities().restore, RestoreConfidence::None);
+        assert!(resume_session_command("acp:codex-acp", Some(&descriptor)).is_none());
+
+        descriptor.strategy = "acp-v1-restore".into();
+        descriptor.provider = "codex".into();
+        assert_eq!(acp_restore_session_id(Some(&descriptor)), None);
+        assert!(resume_session_command("acp:codex-acp", Some(&descriptor)).is_none());
     }
 
     #[test]

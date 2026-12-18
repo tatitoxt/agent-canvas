@@ -884,6 +884,7 @@ fn spawn_agent(
         automation,
         bot_reservation_trusted,
         plan_launch,
+        false,
     )
 }
 
@@ -922,6 +923,7 @@ fn spawn_agent_preallocated(
         automation,
         false,
         false,
+        false,
     )
 }
 
@@ -954,6 +956,7 @@ fn spawn_agent_inner(
     automation: Option<(u64, bool)>,
     bot_reservation_trusted: bool,
     plan_launch: bool,
+    restore_provider_session: bool,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
     // Bot reservations are operator-owned launch state. Even if an
     // untrusted caller smuggles a reservation id into a lower layer, it is
@@ -1313,17 +1316,48 @@ fn spawn_agent_inner(
     } else {
         None
     };
+    let generated_acp_id = if existing_id.is_none()
+        && preallocated_id.is_none()
+        && prepared_session
+            .as_ref()
+            .is_some_and(|prepared| prepared.descriptor.provider == "acp")
+    {
+        Some(canvasd::agent::new_agent_id())
+    } else {
+        None
+    };
+    let preallocated_id = preallocated_id.or(generated_acp_id.as_deref());
     let launch_command = prepared_session
         .as_ref()
         .map(|prepared| prepared.launch_command.as_str())
         .unwrap_or(command);
     let chain =
         chain_override.unwrap_or_else(|| chain_for(state, workspace_id, command_cli(command)));
+    let acp_session_id = if restore_provider_session {
+        existing_id
+            .and_then(|id| state.store.agent_session(id).ok().flatten())
+            .and_then(|session| canvasd::cli_session::acp_restore_session_id(Some(&session)))
+    } else {
+        None
+    };
+    if let Some(prepared) = prepared_session
+        .as_ref()
+        .filter(|prepared| prepared.descriptor.provider == "acp")
+    {
+        let session_agent_id =
+            preallocated_id.expect("ACP initial spawns always have a preallocated agent identity");
+        state
+            .store
+            .set_agent_session(session_agent_id, &prepared.descriptor)
+            .map_err(|error| {
+                anyhow!("failed to persist ACP provider session before launch: {error}")
+            })?;
+    }
     let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
     let mut cmd_attempt = launch_command.to_string();
     let id = loop {
         let spawn_result = if let Some(existing_id) = existing_id {
-            state.agents.spawn_with_id(
+            state.agents.spawn_with_id_and_acp_session(
                 existing_id,
                 name,
                 &cmd_attempt,
@@ -1333,6 +1367,7 @@ fn spawn_agent_inner(
                 out_tx.clone(),
                 exit_tx.clone(),
                 &pty_env,
+                acp_session_id.clone(),
             )
         } else if let Some(preallocated_id) = preallocated_id {
             state.agents.spawn_with_id(
@@ -1372,6 +1407,14 @@ fn spawn_agent_inner(
                     );
                     remaining.remove(0);
                     continue;
+                }
+                if prepared_session
+                    .as_ref()
+                    .is_some_and(|prepared| prepared.descriptor.provider == "acp")
+                {
+                    if let Some(session_agent_id) = preallocated_id {
+                        let _ = state.store.clear_unclassified_acp_session(session_agent_id);
+                    }
                 }
                 return Err(e);
             }
@@ -1445,17 +1488,15 @@ fn spawn_agent_inner(
             "failed to persist agent before announcing spawn: {e}"
         ));
     }
-    if let Some(prepared) = &prepared_session {
+    if let Some(prepared) = prepared_session
+        .as_ref()
+        .filter(|prepared| prepared.descriptor.provider != "acp")
+    {
         if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
             cleanup_unregistered_agent(state, &id);
             return Err(anyhow!(
                 "failed to persist provider session before announcing spawn: {e}"
             ));
-        }
-    }
-    if let Some(prepared) = &prepared_session {
-        if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
-            warn!(error = %e, "failed to persist provider session descriptor");
         }
     }
     if let Err(error) = state.store.ensure_agent_thread(&id) {
@@ -1524,6 +1565,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         None,
         false,
         false,
+        true,
     )?;
     canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
     // A reused id keeps stale match-edge state: clear every `*:{id}` flag
@@ -1991,8 +2033,10 @@ async fn handle_socket(
                             continue;
                         }
                     }
-                    if matches!(msg, ServerMsg::ThreadChanged { .. })
-                        && !matches!(writer_principal, ClientPrincipal::Operator)
+                    if matches!(
+                        msg,
+                        ServerMsg::ThreadChanged { .. } | ServerMsg::SessionUpdated { .. }
+                    ) && !matches!(writer_principal, ClientPrincipal::Operator)
                     {
                         continue;
                     }

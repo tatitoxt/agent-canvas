@@ -624,7 +624,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
           {agent?.status === "exited" && canStartFreshProviderConversation(agent.command, agent.session) && (
             <button
               className="text-[10px] text-[var(--cv-accent)] hover:text-[var(--cv-ink)]"
-              title="start a new Claude conversation in this worktree; the saved transcript stays available"
+              title="start a new provider conversation in this worktree; the prior thread stays archived"
               onClick={() => freshAgentSession(agentId)}
             >
               new session

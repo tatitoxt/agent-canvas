@@ -42,6 +42,7 @@ pub enum AcpConversationEvent {
         agent_id: String,
         session_id: String,
         restore: String,
+        restore_requested: String,
         agent_capabilities: Value,
         agent_info: Option<Value>,
     },
@@ -182,6 +183,13 @@ impl AcpConversationService {
             "ACP agent command is empty"
         );
         ensure!(start.command.len() <= 4096, "ACP agent command is too long");
+        if let Some(session_id) = start.session_id.as_deref() {
+            ensure!(!session_id.is_empty(), "ACP provider session id is empty");
+            ensure!(
+                session_id.len() <= 512,
+                "ACP provider session id is too long"
+            );
+        }
         {
             let mut states = self.inner.states.lock().unwrap();
             ensure!(
@@ -436,6 +444,7 @@ impl Actor {
             AcpRuntimeEvent::SessionStarted {
                 session_id,
                 restore,
+                restore_requested,
                 agent_capabilities,
                 agent_info,
             } => {
@@ -444,6 +453,7 @@ impl Actor {
                     agent_id: agent_id.to_string(),
                     session_id,
                     restore,
+                    restore_requested,
                     agent_capabilities,
                     agent_info,
                 });

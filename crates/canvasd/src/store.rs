@@ -2671,6 +2671,17 @@ impl Store {
         Ok(())
     }
 
+    /// Remove only the pre-launch ACP placeholder written before an
+    /// asynchronous provider process starts. Classified rows and opaque
+    /// provider references are intentionally preserved.
+    pub fn clear_unclassified_acp_session(&self, id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "DELETE FROM agent_sessions WHERE agent_id = ?1 AND provider = 'acp' AND adapter_version = 1 AND session_id IS NULL AND strategy = 'acp-v1'",
+            [id],
+        )?;
+        Ok(())
+    }
+
     pub fn agent_session(&self, id: &str) -> Result<Option<crate::cli_session::SessionDescriptor>> {
         self.conn.lock().unwrap().query_row(
             "SELECT provider, adapter_version, session_id, strategy FROM agent_sessions WHERE agent_id = ?1",

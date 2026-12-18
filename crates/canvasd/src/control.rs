@@ -1515,6 +1515,7 @@ fn thread_result_visible(identity: &ControlIdentity, msg: &ServerMsg) -> bool {
         ServerMsg::ThreadEvents { .. }
             | ServerMsg::ThreadCleared { .. }
             | ServerMsg::ThreadChanged { .. }
+            | ServerMsg::SessionUpdated { .. }
     ) || matches!(identity, ControlIdentity::Operator)
 }
 
@@ -2654,6 +2655,20 @@ mod tests {
         assert!(!thread_result_visible(
             &ControlIdentity::Agent("agent-1".into()),
             &changed
+        ));
+        let session_updated = ServerMsg::SessionUpdated {
+            agent_id: "agent-1".into(),
+            session: crate::cli_session::prepare_session("acp:fixture-acp")
+                .unwrap()
+                .descriptor,
+        };
+        assert!(thread_result_visible(
+            &ControlIdentity::Operator,
+            &session_updated
+        ));
+        assert!(!thread_result_visible(
+            &ControlIdentity::Agent("agent-1".into()),
+            &session_updated
         ));
     }
 

@@ -812,6 +812,13 @@ pub enum ServerMsg {
     ThreadChanged {
         agent_id: String,
     },
+    /// Provider session capabilities/reference changed after startup. Kept
+    /// separate from Spawned so clients can refresh continuation controls
+    /// without treating the process as newly launched.
+    SessionUpdated {
+        agent_id: String,
+        session: crate::cli_session::SessionDescriptor,
+    },
     ConnectorListResult {
         request_id: String,
         board_id: String,

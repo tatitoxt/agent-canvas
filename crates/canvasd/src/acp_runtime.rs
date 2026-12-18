@@ -42,6 +42,7 @@ pub enum AcpRuntimeEvent {
     SessionStarted {
         session_id: String,
         restore: String,
+        restore_requested: String,
         agent_capabilities: Value,
         agent_info: Option<Value>,
     },
@@ -385,6 +386,7 @@ async fn run_session(
             )));
         }
 
+        let mut actual_restore = config.restore;
         let session = match config.restore {
             AcpRestoreMode::New => {
                 connection
@@ -433,19 +435,63 @@ async fn run_session(
                     .await?
                     .session
             }
+            AcpRestoreMode::Auto => {
+                let session_id = config
+                    .session_id
+                    .as_deref()
+                    .map(SessionId::new)
+                    .ok_or_else(|| acp_internal("restore=auto requires a provider session id"))?;
+                if initialize
+                    .agent_capabilities
+                    .session_capabilities
+                    .resume
+                    .is_some()
+                {
+                    actual_restore = AcpRestoreMode::Resume;
+                    connection
+                        .resume_session(session_id, cwd.clone())
+                        .block_task()
+                        .start_session()
+                        .await?
+                        .session
+                } else if initialize.agent_capabilities.load_session {
+                    actual_restore = AcpRestoreMode::Load;
+                    connection
+                        .load_session(session_id, cwd.clone())
+                        .block_task()
+                        .start_session()
+                        .await?
+                        .session
+                } else {
+                    // Availability beats a permanent respawn failure for agents
+                    // without either stable restoration capability. The actual
+                    // mode is reported as `new`, and the control plane records
+                    // the provider as non-restorable instead of claiming exact
+                    // continuity.
+                    actual_restore = AcpRestoreMode::New;
+                    connection
+                        .build_session(cwd.clone())
+                        .block_task()
+                        .start_session()
+                        .await?
+                        .session
+                }
+            }
         };
-        Ok((initialize, session))
+        Ok((initialize, session, actual_restore))
     };
-    let (initialize, mut session) = tokio::time::timeout(config.startup_timeout, startup)
-        .await
-        .map_err(|_| acp_internal("timed out starting ACP session"))??;
+    let (initialize, mut session, actual_restore) =
+        tokio::time::timeout(config.startup_timeout, startup)
+            .await
+            .map_err(|_| acp_internal("timed out starting ACP session"))??;
 
     let session_id = session.session_id().0.to_string();
     emit(
         &events,
         AcpRuntimeEvent::SessionStarted {
             session_id: session_id.clone(),
-            restore: config.restore.as_str().to_string(),
+            restore: actual_restore.as_str().to_string(),
+            restore_requested: config.restore.as_str().to_string(),
             agent_capabilities: acp_json(&initialize.agent_capabilities)?,
             agent_info: initialize.agent_info.as_ref().map(acp_json).transpose()?,
         },
@@ -910,6 +956,38 @@ for line in sys.stdin:
         )
     }
 
+    fn restore_capability_agent(dir: &Path, name: &str, capabilities: &str) -> PathBuf {
+        write_agent(
+            dir,
+            name,
+            &format!(
+                r#"#!/usr/bin/env python3
+import json, sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    def send(value):
+        sys.stdout.write(json.dumps(value) + "\n")
+        sys.stdout.flush()
+    if method == "initialize":
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":{{
+            "protocolVersion":1,
+            "agentCapabilities":{capabilities}
+        }}}})
+    elif method == "session/new":
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":{{"sessionId":"new-runtime-session"}}}})
+    elif method in ("session/load", "session/resume"):
+        send({{"jsonrpc":"2.0","method":"session/update","params":{{
+            "sessionId": msg["params"]["sessionId"],
+            "update": {{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"restored"}}}}
+        }}}})
+        send({{"jsonrpc":"2.0","id":msg["id"],"result":{{}}}})
+"#
+            ),
+        )
+    }
+
     fn config(command: String, dir: &Path) -> AcpRuntimeConfig {
         AcpRuntimeConfig {
             command,
@@ -1052,6 +1130,68 @@ for line in sys.stdin:
             }
             runtime.shutdown().await;
         }
+    }
+
+    #[tokio::test]
+    async fn runtime_auto_prefers_resume_then_load_and_is_honest_without_restore_support() {
+        let dir = tempfile::tempdir().unwrap();
+        let both = prompt_agent(dir.path());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut cfg = config(both.to_string_lossy().to_string(), dir.path());
+        cfg.restore = AcpRestoreMode::Auto;
+        cfg.session_id = Some("runtime-session".into());
+        let runtime = AcpRuntime::start(cfg, tx).unwrap();
+        match next_event(&mut rx).await {
+            AcpRuntimeEvent::SessionStarted {
+                session_id,
+                restore,
+                ..
+            } => {
+                assert_eq!(session_id, "runtime-session");
+                assert_eq!(restore, "resume");
+            }
+            event => panic!("unexpected auto-resume event: {event:?}"),
+        }
+        runtime.shutdown().await;
+
+        let load_only =
+            restore_capability_agent(dir.path(), "load-only-acp.py", r#"{"loadSession":True}"#);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut cfg = config(load_only.to_string_lossy().to_string(), dir.path());
+        cfg.restore = AcpRestoreMode::Auto;
+        cfg.session_id = Some("loadable-session".into());
+        let runtime = AcpRuntime::start(cfg, tx).unwrap();
+        match next_event(&mut rx).await {
+            AcpRuntimeEvent::SessionStarted {
+                session_id,
+                restore,
+                ..
+            } => {
+                assert_eq!(session_id, "loadable-session");
+                assert_eq!(restore, "load");
+            }
+            event => panic!("unexpected auto-load event: {event:?}"),
+        }
+        runtime.shutdown().await;
+
+        let no_restore = restore_capability_agent(dir.path(), "no-restore-acp.py", r#"{}"#);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut cfg = config(no_restore.to_string_lossy().to_string(), dir.path());
+        cfg.restore = AcpRestoreMode::Auto;
+        cfg.session_id = Some("unrestorable-session".into());
+        let runtime = AcpRuntime::start(cfg, tx).unwrap();
+        match next_event(&mut rx).await {
+            AcpRuntimeEvent::SessionStarted {
+                session_id,
+                restore,
+                ..
+            } => {
+                assert_eq!(session_id, "new-runtime-session");
+                assert_eq!(restore, "new");
+            }
+            event => panic!("unexpected no-restore event: {event:?}"),
+        }
+        runtime.shutdown().await;
     }
 
     #[tokio::test]

@@ -293,6 +293,7 @@ fn execute_spawn_job(
         None,
         bot_reservation_trusted,
         plan_task_id.is_some(),
+        false,
     ) {
         Ok((id, board, ready)) => {
             if let Some(task) = &plan_task {
@@ -479,13 +480,17 @@ pub(crate) fn handle_resume_agent(
         });
         return;
     }
+    let cwd = state
+        .store
+        .agent_cwd(&agent_id)
+        .unwrap_or_else(|_| ".".to_string());
     match spawn_agent_inner(
         state,
         Some(&row.0),
         None,
         &row.1,
         &resume_command,
-        ".",
+        &cwd,
         row.5.as_deref(),
         &row.6,
         row.7.as_deref(),
@@ -496,6 +501,7 @@ pub(crate) fn handle_resume_agent(
         None,
         false,
         false,
+        true,
     ) {
         Ok((id, board, ready)) => {
             canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
@@ -574,13 +580,43 @@ pub(crate) fn handle_fresh_agent_session(
         });
         return;
     }
+    if let Some(prepared) = prepared
+        .as_ref()
+        .filter(|prepared| prepared.descriptor.provider == "acp")
+    {
+        // Clear the superseded opaque reference before the asynchronous ACP
+        // runtime can publish its replacement.
+        if let Err(error) = state
+            .store
+            .set_agent_session(&agent_id, &prepared.descriptor)
+        {
+            let _ = state.store.agent_resume_failed(&agent_id);
+            if let Err(reactivate_error) = state
+                .store
+                .automation_reactivate_fresh_pending_agent(&agent_id)
+            {
+                warn!(error = %reactivate_error, agent_id = %agent_id, "failed to restore automation run after fresh session persistence failure");
+            }
+            send_control(ServerMsg::Error {
+                agent_id: Some(agent_id),
+                message: format!(
+                    "failed to replace the prior ACP provider session safely: {error}"
+                ),
+            });
+            return;
+        }
+    }
+    let cwd = state
+        .store
+        .agent_cwd(&agent_id)
+        .unwrap_or_else(|_| ".".to_string());
     match spawn_agent_inner(
         state,
         Some(&row.0),
         None,
         &row.1,
         &launch_command,
-        ".",
+        &cwd,
         row.5.as_deref(),
         &row.6,
         row.7.as_deref(),
@@ -591,13 +627,17 @@ pub(crate) fn handle_fresh_agent_session(
         None,
         false,
         false,
+        false,
     ) {
         Ok((id, board, ready)) => {
             if let Err(error) = state.store.automation_supersede_agent(&agent_id) {
                 warn!(%error, agent_id = %agent_id, "failed to supersede automation run for fresh session");
             }
             let session = prepared.map(|prepared| prepared.descriptor);
-            if let Some(descriptor) = session.as_ref() {
+            if let Some(descriptor) = session
+                .as_ref()
+                .filter(|descriptor| descriptor.provider != "acp")
+            {
                 if let Err(error) = state.store.set_agent_session(&id, descriptor) {
                     warn!(%error, "failed to persist fresh provider session descriptor");
                 }

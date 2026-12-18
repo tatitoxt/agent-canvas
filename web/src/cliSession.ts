@@ -16,6 +16,9 @@ export function canContinueProviderConversation(
   }
   if (session.capabilities?.restore === "none") return false;
   if (session.adapter_version !== 1) return false;
+  if (exactCommand.startsWith("acp:")) {
+    return session.provider === "acp" && session.strategy === "acp-v1-restore" && !!session.session_id;
+  }
   if (exactCommand === "opencode") {
     return session.provider === "opencode" && session.strategy === "continue-latest";
   }
@@ -51,6 +54,12 @@ export function canStartFreshProviderConversation(
   session: SessionDescriptor | null | undefined,
 ): boolean {
   const exactCommand = (command ?? "").trim();
+  // ACP always starts an isolated provider session for an explicit fresh
+  // launch; unlike continuation, that does not depend on restore support or
+  // on any surviving opaque session reference.
+  if (exactCommand.startsWith("acp:")) {
+    return exactCommand.slice("acp:".length).trim().length > 0;
+  }
   return exactCommand !== "opencode" && canContinueProviderConversation(exactCommand, session);
 }
 
