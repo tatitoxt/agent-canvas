@@ -135,6 +135,14 @@ test("ACP fresh sessions stay available when the provider cannot restore", async
   const freshButton = drawer.getByRole("button", { name: "new session", exact: true });
   await expect(freshButton).toBeVisible();
   await expect(freshButton).toHaveAttribute("title", /new provider conversation/);
+  await drawer.hover();
+  await expect(freshButton).toBeVisible();
+  const drawerBox = await drawer.boundingBox();
+  const freshBox = await freshButton.boundingBox();
+  expect(drawerBox).not.toBeNull();
+  expect(freshBox).not.toBeNull();
+  expect(freshBox!.x).toBeGreaterThanOrEqual(drawerBox!.x - 1);
+  expect(freshBox!.x + freshBox!.width).toBeLessThanOrEqual(drawerBox!.x + drawerBox!.width + 1);
   await drawer.screenshot({ path: info.outputPath("acp-fresh-without-restore.png") });
 
   await freshButton.click();
