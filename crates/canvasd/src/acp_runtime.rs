@@ -788,6 +788,10 @@ for line in sys.stdin:
             event => panic!("unexpected finish event: {event:?}"),
         }
         runtime.shutdown().await;
+        match next_event(&mut rx).await {
+            AcpRuntimeEvent::Closed { reason } => assert_eq!(reason, "shutdown"),
+            event => panic!("unexpected close event: {event:?}"),
+        }
     }
 
     #[tokio::test]
