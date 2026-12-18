@@ -6,11 +6,18 @@ import type { BotAction, BotData } from "../store/bots";
 import { bytesToHex } from "@noble/hashes/utils";
 import { sha256 } from "@noble/hashes/sha256";
 
+export type AdapterCapabilities = {
+  input: "terminal_pty";
+  restore: "exact_session" | "latest_in_worktree" | "provider_continuation" | "none";
+  output: "terminal_scrollback";
+};
+
 export type SessionDescriptor = {
   provider: string;
   adapter_version: number;
   session_id?: string | null;
   strategy: string;
+  capabilities?: AdapterCapabilities;
 };
 
 export type CoordinatorInputStatus = "written" | "held" | "denied" | "rejected" | "unconfirmed";

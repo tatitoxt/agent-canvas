@@ -1891,6 +1891,12 @@ mod resume_tests {
                 None,
             )
             .unwrap();
+        let session = crate::cli_session::prepare_session("opencode")
+            .unwrap()
+            .descriptor;
+        store
+            .set_agent_session("resume-stable-id", &session)
+            .unwrap();
         store
             .set_agent_cwd("resume-stable-id", "docs/guide")
             .unwrap();
@@ -1926,6 +1932,22 @@ mod resume_tests {
         assert!(
             matches!(event, ServerMsg::Spawned { ref agent_id, ref command, .. } if agent_id == "resume-stable-id" && command == "opencode")
         );
+        if let ServerMsg::Spawned {
+            session: Some(session),
+            ..
+        } = &event
+        {
+            assert_eq!(
+                session.capabilities().restore,
+                crate::cli_session::RestoreConfidence::ProviderContinuation
+            );
+            assert_eq!(
+                serde_json::to_value(session).unwrap()["capabilities"]["input"],
+                "terminal_pty"
+            );
+        } else {
+            panic!("resumed opencode spawn must carry its adapter session");
+        }
         let worktree = agents.worktree(&resumed_id).unwrap();
         assert_eq!(worktree, root.join(".canvas-worktrees/resume-stable-id"));
         assert!(

@@ -1276,6 +1276,11 @@ test("exited Claude node starts a fresh provider session in place", async ({ pag
   try {
     await expect.poll(() => messages.find((m) => m.type === "spawned" && m.name === name), { timeout: 8_000 }).toBeTruthy();
     const initial = messages.find((m) => m.type === "spawned" && m.name === name)!;
+    expect(initial.session.capabilities).toMatchObject({
+      input: "terminal_pty",
+      restore: "exact_session",
+      output: "terminal_scrollback",
+    });
     await expect.poll(() => messages.some((m) => m.type === "status" && m.agent_id === initial.agent_id && m.status === "exited"), { timeout: 12_000 }).toBe(true);
 
     const card = page.locator(".agent-card").filter({ hasText: name });
@@ -1283,6 +1288,7 @@ test("exited Claude node starts a fresh provider session in place", async ({ pag
     await card.locator("[data-testid='agent-card-header']").click();
     await card.getByRole("button", { name: "Open terminal" }).click();
     const drawer = page.locator(".terminal-drawer").first();
+    await expect(drawer.getByRole("button", { name: "continue" })).toHaveAttribute("title", /exact saved provider conversation/);
     await expect(drawer.getByRole("button", { name: "new session" })).toBeVisible({ timeout: 5_000 });
     await drawer.hover();
     await drawer.getByRole("button", { name: "new session" }).click();
@@ -1293,6 +1299,7 @@ test("exited Claude node starts a fresh provider session in place", async ({ pag
     ).toBeGreaterThanOrEqual(2);
     const starts = messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id);
     expect(starts[1].session.session_id).not.toBe(initial.session.session_id);
+    expect(starts[1].session.capabilities.restore).toBe("exact_session");
     expect(starts[1].command).toBe("claude");
     expect(starts[1].worktree).toBe(initial.worktree);
   } finally {
@@ -1331,6 +1338,11 @@ test("exited Codex node continues its conversation in the same worktree", async 
       adapter_version: 1,
       strategy: "continue-last-in-cwd",
       session_id: null,
+      capabilities: {
+        input: "terminal_pty",
+        restore: "latest_in_worktree",
+        output: "terminal_scrollback",
+      },
     });
     await expect.poll(() => messages.some((m) => m.type === "status" && m.agent_id === initial.agent_id && m.status === "exited"), { timeout: 12_000 }).toBe(true);
 
@@ -1339,9 +1351,12 @@ test("exited Codex node continues its conversation in the same worktree", async 
     await card.locator("[data-testid='agent-card-header']").click();
     await card.getByRole("button", { name: "Open terminal" }).click();
     const drawer = page.locator(".terminal-drawer").first();
-    await expect(drawer.getByRole("button", { name: "continue" })).toBeVisible({ timeout: 5_000 });
+    const continueButton = drawer.getByRole("button", { name: "continue" });
+    await expect(continueButton).toBeVisible({ timeout: 5_000 });
+    await expect(continueButton).toHaveAttribute("title", /latest provider conversation/);
+    await expect(continueButton).toHaveAttribute("title", /cannot prove/);
     await drawer.hover();
-    await drawer.getByRole("button", { name: "continue" }).click();
+    await continueButton.click();
 
     await expect.poll(
       () => messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id).length,
@@ -1349,6 +1364,7 @@ test("exited Codex node continues its conversation in the same worktree", async 
     ).toBeGreaterThanOrEqual(2);
     const starts = messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id);
     expect(starts[1].command).toBe("codex");
+    expect(starts[1].session.capabilities.restore).toBe("latest_in_worktree");
     expect(starts[1].worktree).toBe(initial.worktree);
     await expect(drawer.locator(".xterm-rows")).toContainText(
       "fake Codex invocation: resume --last",
@@ -1390,6 +1406,11 @@ test("exited Gemini node continues its conversation in the same worktree", async
       adapter_version: 1,
       strategy: "continue-latest-in-cwd",
       session_id: null,
+      capabilities: {
+        input: "terminal_pty",
+        restore: "latest_in_worktree",
+        output: "terminal_scrollback",
+      },
     });
     await expect.poll(() => messages.some((m) => m.type === "status" && m.agent_id === initial.agent_id && m.status === "exited"), { timeout: 12_000 }).toBe(true);
 
@@ -1437,6 +1458,11 @@ test("exited Gemini node continues its conversation in the same worktree", async
       adapter_version: 1,
       strategy: "continue-latest-in-cwd",
       session_id: null,
+      capabilities: {
+        input: "terminal_pty",
+        restore: "latest_in_worktree",
+        output: "terminal_scrollback",
+      },
     });
   } finally {
     socket.close();

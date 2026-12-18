@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canContinueProviderConversation, canStartFreshProviderConversation } from "./cliSession";
+import { canContinueProviderConversation, canStartFreshProviderConversation, providerRestoreTitle } from "./cliSession";
 
 describe("canContinueProviderConversation", () => {
   it("allows known Codex, Gemini, Claude, and OpenCode continuation adapters", () => {
@@ -59,6 +59,34 @@ describe("canContinueProviderConversation", () => {
         session_id: "unexpected-id",
       }),
     ).toBe(false);
+  });
+
+  it("honors declared adapter capabilities and keeps restore copy honest", () => {
+    const exact = {
+      provider: "claude-code",
+      adapter_version: 1,
+      strategy: "explicit-id",
+      session_id: "f1a04b12-9d2e-40da-82e8-cb6d23385220",
+      capabilities: { input: "terminal_pty" as const, output: "terminal_scrollback" as const, restore: "exact_session" as const },
+    };
+    expect(canContinueProviderConversation("claude", exact)).toBe(true);
+    expect(providerRestoreTitle("claude", exact)).toContain("exact saved provider conversation");
+
+    const latest = {
+      provider: "codex",
+      adapter_version: 1,
+      strategy: "continue-last-in-cwd",
+      session_id: null,
+      capabilities: { input: "terminal_pty" as const, output: "terminal_scrollback" as const, restore: "latest_in_worktree" as const },
+    };
+    expect(providerRestoreTitle("codex", latest)).toContain("latest provider conversation");
+    expect(providerRestoreTitle("codex", latest)).toContain("cannot prove");
+    expect(providerRestoreTitle("opencode", undefined)).toContain("cannot prove which session");
+
+    expect(canContinueProviderConversation("codex", {
+      ...latest,
+      capabilities: { ...latest.capabilities, restore: "none" as const },
+    })).toBe(false);
   });
 });
 
