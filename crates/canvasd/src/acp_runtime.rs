@@ -17,13 +17,14 @@ use agent_client_protocol::v1::{ConnectionTo, SessionMessage};
 use agent_client_protocol::{Agent, Client, Dispatch, JsonRpcMessage, LineDirection};
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 const MAX_PENDING_PERMISSIONS: usize = 32;
+const MAX_PERMISSION_OPTIONS: usize = 16;
 
 #[derive(Debug, Clone)]
 pub struct AcpRuntimeConfig {
@@ -268,6 +269,29 @@ fn respond_permission(
         decision.kind.name(),
         decision.option_id
     ))
+}
+
+fn validate_permission_options(
+    options: &[PermissionOption],
+) -> std::result::Result<(), agent_client_protocol::Error> {
+    if options.is_empty() {
+        return Err(acp_internal("ACP permission request offered no options"));
+    }
+    if options.len() > MAX_PERMISSION_OPTIONS {
+        return Err(acp_internal(format!(
+            "ACP permission request exceeded {MAX_PERMISSION_OPTIONS} options"
+        )));
+    }
+    let mut ids = HashSet::with_capacity(options.len());
+    if !options
+        .iter()
+        .all(|option| ids.insert(option.option_id.0.as_ref().to_string()))
+    {
+        return Err(acp_internal(
+            "ACP permission request offered duplicate option ids",
+        ));
+    }
+    Ok(())
 }
 
 fn permission_kind_label(kind: PermissionOptionKind) -> &'static str {
@@ -516,6 +540,7 @@ async fn run_session(
                         }
                         Dispatch::Request(message, responder) if RequestPermissionRequest::matches_method(message.method()) => {
                             let request = RequestPermissionRequest::parse_message(message.method(), message.params())?;
+                            validate_permission_options(&request.options)?;
                             let permission_id = next_permission_id;
                             next_permission_id = next_permission_id.checked_add(1).unwrap_or(1);
                             let request_session_id = request.session_id.0.to_string();
@@ -790,6 +815,31 @@ for line in sys.stdin:
             .await
             .expect("timed out waiting for runtime event")
             .expect("runtime event channel closed")
+    }
+
+    #[test]
+    fn permission_option_validation_rejects_ambiguous_or_excessive_choices() {
+        assert!(validate_permission_options(&[]).is_err());
+        let duplicate = vec![
+            PermissionOption::new("same", "Allow", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("same", "Reject", PermissionOptionKind::RejectOnce),
+        ];
+        assert!(validate_permission_options(&duplicate).is_err());
+        let excessive = (0..=MAX_PERMISSION_OPTIONS)
+            .map(|index| {
+                PermissionOption::new(
+                    format!("option-{index}"),
+                    "Allow",
+                    PermissionOptionKind::AllowOnce,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(validate_permission_options(&excessive).is_err());
+        let valid = vec![
+            PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("deny", "Reject", PermissionOptionKind::RejectOnce),
+        ];
+        assert!(validate_permission_options(&valid).is_ok());
     }
 
     #[tokio::test]

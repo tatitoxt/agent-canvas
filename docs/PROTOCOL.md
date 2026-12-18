@@ -221,9 +221,9 @@ schema `kind`, or shut the session down. Events expose session startup, structur
 fatal startup/runtime errors, and close state. Startup is bounded explicitly;
 process lifecycle and restore replay routing remain owned by the official SDK.
 Permission requests are held for an operator decision rather than auto-approved,
-with at most 32 unresolved requests before the session is treated as malicious
-or defective. Prompt cancellation resolves every pending permission as
-`cancelled` before the turn ends.
+with at most 32 unresolved requests and 16 unique options per request before
+the session is treated as malicious or defective. Prompt cancellation resolves
+every pending permission as `cancelled` before the turn ends.
 
 This is still not wired as a board-agent transport. Board agents continue to use
 terminal transport, and ACP output is not written into durable threads as model
