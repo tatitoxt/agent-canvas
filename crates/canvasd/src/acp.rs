@@ -234,99 +234,86 @@ async fn probe_exchange(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(agent, async move |connection| {
-            let result = async {
-                let initialize = connection
-                    .send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(
-                        Implementation::new("agent-canvas-acp-probe", env!("CARGO_PKG_VERSION")),
+            let initialize = connection
+                .send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(
+                    Implementation::new("agent-canvas-acp-probe", env!("CARGO_PKG_VERSION")),
+                ))
+                .block_task()
+                .await?;
+            if initialize.protocol_version != ProtocolVersion::V1 {
+                return Err(acp_internal(format!(
+                    "ACP agent negotiated unsupported protocol {}",
+                    initialize.protocol_version
+                )));
+            }
+
+            let session_id = match restore {
+                AcpRestoreMode::New => {
+                    connection
+                        .send_request(NewSessionRequest::new(cwd.clone()))
+                        .block_task()
+                        .await?
+                        .session_id
+                }
+                AcpRestoreMode::Load => {
+                    if !initialize.agent_capabilities.load_session {
+                        return Err(acp_internal("ACP agent does not advertise loadSession"));
+                    }
+                    let session_id = requested_session_id
+                        .as_deref()
+                        .map(SessionId::new)
+                        .ok_or_else(|| acp_internal("restore=load requires --session-id"))?;
+                    connection
+                        .send_request(LoadSessionRequest::new(session_id.clone(), cwd.clone()))
+                        .block_task()
+                        .await?;
+                    session_id
+                }
+                AcpRestoreMode::Resume => {
+                    if initialize
+                        .agent_capabilities
+                        .session_capabilities
+                        .resume
+                        .is_none()
+                    {
+                        return Err(acp_internal(
+                            "ACP agent does not advertise sessionCapabilities.resume",
+                        ));
+                    }
+                    let session_id = requested_session_id
+                        .as_deref()
+                        .map(SessionId::new)
+                        .ok_or_else(|| acp_internal("restore=resume requires --session-id"))?;
+                    connection
+                        .send_request(ResumeSessionRequest::new(session_id.clone(), cwd.clone()))
+                        .block_task()
+                        .await?;
+                    session_id
+                }
+            };
+
+            let mut stop_reason = None;
+            if let Some(prompt) = prompt {
+                let response = connection
+                    .send_request(PromptRequest::new(
+                        session_id.clone(),
+                        vec![ContentBlock::Text(TextContent::new(prompt))],
                     ))
                     .block_task()
                     .await?;
-                if initialize.protocol_version != ProtocolVersion::V1 {
-                    return Err(acp_internal(format!(
-                        "ACP agent negotiated unsupported protocol {}",
-                        initialize.protocol_version
-                    )));
-                }
-
-                let session_id = match restore {
-                    AcpRestoreMode::New => {
-                        connection
-                            .send_request(NewSessionRequest::new(cwd.clone()))
-                            .block_task()
-                            .await?
-                            .session_id
-                    }
-                    AcpRestoreMode::Load => {
-                        if !initialize.agent_capabilities.load_session {
-                            return Err(acp_internal("ACP agent does not advertise loadSession"));
-                        }
-                        let session_id = requested_session_id
-                            .as_deref()
-                            .map(SessionId::new)
-                            .ok_or_else(|| acp_internal("restore=load requires --session-id"))?;
-                        connection
-                            .send_request(LoadSessionRequest::new(session_id.clone(), cwd.clone()))
-                            .block_task()
-                            .await?;
-                        session_id
-                    }
-                    AcpRestoreMode::Resume => {
-                        if initialize
-                            .agent_capabilities
-                            .session_capabilities
-                            .resume
-                            .is_none()
-                        {
-                            return Err(acp_internal(
-                                "ACP agent does not advertise sessionCapabilities.resume",
-                            ));
-                        }
-                        let session_id = requested_session_id
-                            .as_deref()
-                            .map(SessionId::new)
-                            .ok_or_else(|| acp_internal("restore=resume requires --session-id"))?;
-                        connection
-                            .send_request(ResumeSessionRequest::new(
-                                session_id.clone(),
-                                cwd.clone(),
-                            ))
-                            .block_task()
-                            .await?;
-                        session_id
-                    }
-                };
-
-                let mut stop_reason = None;
-                if let Some(prompt) = prompt {
-                    let response = connection
-                        .send_request(PromptRequest::new(
-                            session_id.clone(),
-                            vec![ContentBlock::Text(TextContent::new(prompt))],
-                        ))
-                        .block_task()
-                        .await?;
-                    stop_reason = serde_json::to_value(response.stop_reason)
-                        .ok()
-                        .and_then(|value| value.as_str().map(str::to_string));
-                }
-
-                Ok(ProbeExchange {
-                    protocol_version: u64::from(initialize.protocol_version.as_u16()),
-                    capabilities: acp_json(&initialize.agent_capabilities)?,
-                    agent_info: initialize.agent_info.as_ref().map(acp_json).transpose()?,
-                    restore: restore.as_str().to_string(),
-                    session_id: session_id.0.to_string(),
-                    stop_reason,
-                })
+                stop_reason = serde_json::to_value(response.stop_reason)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_string));
             }
-            .await;
-            if result.is_err() {
-                // Agents often print their useful diagnostic immediately beside
-                // the final error response. Give the concurrent stderr reader a
-                // short chance to observe it before shutdown can drop that pipe.
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
-            result
+
+            Ok(ProbeExchange {
+                protocol_version: u64::from(initialize.protocol_version.as_u16()),
+                capabilities: acp_json(&initialize.agent_capabilities)?,
+                agent_info: initialize.agent_info.as_ref().map(acp_json).transpose()?,
+                restore: restore.as_str().to_string(),
+                session_id: session_id.0.to_string(),
+                stop_reason,
+            })
         })
         .await
         .context("ACP exchange failed")?;
