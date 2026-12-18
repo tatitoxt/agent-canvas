@@ -19,7 +19,10 @@ use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-const MAX_PROMPT_BYTES: usize = 16 * 1024;
+// Match the existing PTY writer budget: large pasted design/code prompts must
+// not become a structured-transport regression, while a wedged provider still
+// cannot grow memory without bound.
+const MAX_PROMPT_BYTES: usize = 1024 * 1024;
 const MAX_CONVERSATION_SESSIONS: usize = 64;
 
 #[derive(Debug, Clone)]
