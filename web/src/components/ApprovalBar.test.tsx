@@ -167,7 +167,7 @@ it("uses exact provider option identities for structured ACP permissions", async
 
   await act(async () => { button("Always allow").click(); });
   expect(decideAcpPermission).toHaveBeenCalledTimes(1);
-  expect(host.textContent).toContain("allow always for amp?");
+  expect(host.textContent).toContain("allow always “Always allow” for amp?");
   await act(async () => { button("allow always").click(); });
   expect(decideAcpPermission).toHaveBeenLastCalledWith("agent-amp", 41, "fixture-allow-always", "allow_always");
 });
