@@ -125,10 +125,11 @@ before launch setup. This closes the client-disconnect gap that could strand a
 reservation for work nobody started. The legacy `reserve` + spawn sequence
 remains accepted for older clients.
 
-Schema v32 stores each execution with a server-generated `execution_id`, the
+Schema v33 stores each execution with a server-generated `execution_id`, the
 panel/task correlation `task_id`, opaque `run`, frozen profile, `origin`
 (`manual` or `reminder`), `dedupe_key`, lifecycle `state`, optional `agent_id`,
-`thread_id`, timestamps and transport `error`. The panel task id is a
+`thread_id`, timestamps, transport `error` and an internal release
+reconciliation marker. The panel task id is a
 dedupe/correlation key, not the execution identity. Only one `reserved` or
 `started` row may exist for a task or run name, while terminal rows remain as
 audit history and do not block a later retry. A trusted spawn that names a bot
@@ -146,7 +147,10 @@ Lifecycle states are transport truth, not success verdicts:
 - `ended` — the linked process ended. This does **not** mean the task
   succeeded; review the conversation/worktree before retrying.
 - `spawn_failed` — launch failed before any agent started. `release` moves an
-  unlaunched reservation here and may restore the consumed reminder ticket.
+  unlaunched reservation here; for an atomic launch that is already terminally
+  failed it reconciles that exact row exactly once and may restore the consumed
+  reminder ticket. Repeating the release is idempotent and does not erase the
+  transport failure state.
 - `interrupted` — the host restarted while the run was reserved or started.
   This is ambiguous and must be reviewed before retrying.
 - `released` — reserved for an explicit future cancellation path.
