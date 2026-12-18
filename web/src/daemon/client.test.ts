@@ -969,3 +969,58 @@ describe("CanvasClient plan task launch capability", () => {
     expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({ cmd: "spawn_agent", plan_task_id: 7 });
   });
 });
+
+describe("CanvasClient durable conversation threads", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function createClient() {
+    const client = new CanvasClient("test-token", { onControl: () => {}, onPty: () => {} });
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    return { client, socket };
+  }
+
+  it("rejects thread reads when the daemon does not advertise the spine", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: [] }) } as MessageEvent);
+
+    await expect(client.threadEvents("agent-a")).rejects.toThrow("does not support durable conversation threads");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+
+  it("correlates paged thread reads", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["agent_threads"] }) } as MessageEvent);
+
+    const loading = client.threadEvents("agent-a", 4, 50, "thread-archived");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({
+      cmd: "thread_events_read", agent_id: "agent-a", after_seq: 4, limit: 50, thread_id: "thread-archived",
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "thread_events", request_id: request.request_id, agent_id: "agent-a",
+        data: { thread: { thread_id: "thread-agent-a" }, events: [{ event_id: "event-1", seq: 5 }] },
+        error: null,
+      }),
+    } as MessageEvent);
+    await expect(loading).resolves.toMatchObject({ events: [{ event_id: "event-1", seq: 5 }] });
+  });
+
+  it("correlates explicit thread clears", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["agent_threads"] }) } as MessageEvent);
+
+    const clearing = client.threadClear("agent-a");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    socket.onmessage?.({
+      data: JSON.stringify({ type: "thread_cleared", request_id: request.request_id, agent_id: "agent-a", deleted: 3, error: null }),
+    } as MessageEvent);
+    await expect(clearing).resolves.toBe(3);
+  });
+});

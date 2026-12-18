@@ -37,7 +37,9 @@ Every credential resolves to a scope at connect/request time:
   scrollback, live output, output-derived activity lines, held approval
   lines, artifacts, delegation instructions/results, session-digest excerpts
   and transcripts stay operator-only because bot instructions can contain
-  private context. Digest and Studio responses are requester-scoped.
+  private context. Durable conversation-thread events are operator-only even
+  on non-private agents because operator inputs can contain sensitive context.
+  Digest and Studio responses are requester-scoped.
 
 The per-launch token printed at startup (`CANVASD_TOKEN=…`) is a bootstrap
 `operator` credential: it is not store-backed, never expires, cannot be
@@ -139,6 +141,35 @@ or reviewing a plan, but it is never editable source truth. `canvasctl init`
 installs the portable `.agents/skills/agent-canvas` and
 `.claude/skills/agent-canvas` instructions without overwriting local edits
 unless `--force` is explicit.
+
+### Durable conversation threads
+
+Schema v31 stores a stable `agent_threads` row per durable agent identity and
+append-only `thread_events` rows keyed by monotonically increasing per-thread
+`seq`. Threads are keyed to the agent id, not a PID, PTY lifetime or provider
+process; respawning or resuming the same agent keeps the same `thread_id` and
+event sequence, while an explicit fresh provider session archives the old
+thread and opens a new active one whose `origin_thread_id` points back to it.
+Snapshot `threads` carries metadata only and is restricted to operator
+snapshots. Event bodies are paged on demand and are never imported from raw
+terminal scrollback.
+
+| cmd | Fields | Effect |
+|-----|--------|--------|
+| `thread_events_read` | `request_id`, `agent_id`, `after_seq?`, `limit?`, `thread_id?` | Operator-only correlated read of thread metadata plus events with `seq > after_seq` (default limit 200, maximum 500). Omit `thread_id` for the active conversation or pass an archived thread id from snapshot metadata to inspect a bifurcation origin. Reconnecting clients can resume from the last sequence they saw. |
+| `thread_clear` | `request_id`, `agent_id` | Operator-only explicit deletion of every thread event belonging to that agent, including archived bifurcations. The stable thread identity survives; there is no automatic retention sweep. |
+
+The first recorded event kinds are `system_input` (orchestration-created
+initial input), `operator_input` (decoded coordinator text) and
+`delivery_receipt` (the authoritative `written`/`held`/`denied`/`rejected`
+outcome, correlated by `request_id` with `coordinator_input_receipts`), and
+`approval` (the later operator decision for held input). Coordinator receipt
+finalization and its thread events commit in one SQLite transaction, so a
+reconnect cannot find a durable receipt whose conversation events were lost.
+Terminal output is not represented as a model reply. `canvasctl thread show`
+reads the same spine and `canvasctl thread clear AGENT --yes` erases all event
+history for that agent's active and archived threads while preserving thread
+identity metadata.
 
 ### Kanban notes, vault, memory, artifacts
 

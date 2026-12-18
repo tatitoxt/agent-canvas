@@ -22,6 +22,7 @@ import {
   type PlanTaskData,
   type SlackPostResult,
   type SnapshotMemoryCard,
+  type ThreadEventsData,
   sha256Hex,
 } from "./client";
 
@@ -219,6 +220,18 @@ export class TauriCanvasClient {
 
   planTasks(action: PlanTaskAction): Promise<PlanTaskData> {
     return invoke<PlanTaskData>("plan_tasks", { action });
+  }
+
+  get agentThreadsSupported(): boolean {
+    return true;
+  }
+
+  threadEvents(agentId: string, afterSeq = 0, limit = 200, threadId?: string): Promise<ThreadEventsData> {
+    return invoke<ThreadEventsData>("thread_events", { agentId, afterSeq, limit, threadId });
+  }
+
+  threadClear(agentId: string): Promise<number> {
+    return invoke<number>("thread_clear", { agentId });
   }
 
   taskBranches(workspaceId?: string): Promise<string[]> {

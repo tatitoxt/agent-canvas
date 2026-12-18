@@ -78,6 +78,8 @@ fn usage() -> ! {
            task set-autonomy ID --autonomy A\n\
            task deps ID (--depends id:1,key [--add] | --clear)\n\
            task export [--file F] [--events] [--board B]  export the visible plan as canonical JSON\n\
+           thread show AGENT [--after N] [--limit N] [--thread ID]  read durable conversation events\n\
+           thread clear AGENT --yes                    explicitly erase all of the agent's thread events\n\
            init [--dir .] [--force]  install the portable agent skill files\n\
            slack post --channel C --text T [--connector ID]\n\
            restore-database REPO_ROOT SNAPSHOT  restore SQLite while Canvas and canvasd are closed\n\
@@ -551,6 +553,100 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                 "Restored the Canvas database and {transcripts} terminal transcripts in {}.",
                 repo_root.display()
             );
+        }
+        "thread" => {
+            let action = rest.first().map(String::as_str).unwrap_or_else(|| usage());
+            let agent_id = rest.get(1).map(String::as_str).unwrap_or_else(|| usage());
+            ensure!(
+                !agent_id.is_empty() && !agent_id.starts_with('-'),
+                "usage: canvasctl thread show|clear AGENT"
+            );
+            let mut ws = connect().await?;
+            match action {
+                "show" => {
+                    let after = flag(rest, "--after")
+                        .map(|value| value.parse::<i64>())
+                        .transpose()
+                        .context("--after must be a sequence number")?
+                        .unwrap_or(0);
+                    let limit = flag(rest, "--limit")
+                        .map(|value| value.parse::<usize>())
+                        .transpose()
+                        .context("--limit must be a positive count")?
+                        .unwrap_or(200);
+                    let request_id = control_request_id("thread-read");
+                    ws.send(Message::text(
+                        json!({
+                            "cmd": "thread_events_read",
+                            "request_id": request_id,
+                            "agent_id": agent_id,
+                            "after_seq": after,
+                            "limit": limit,
+                            "thread_id": flag(rest, "--thread"),
+                        })
+                        .to_string(),
+                    ))
+                    .await?;
+                    let expected = request_id.clone();
+                    let reply = wait_for(&mut ws, Duration::from_secs(10), move |v| {
+                        v["type"] == "thread_events" && v["request_id"] == expected
+                    })
+                    .await?;
+                    if let Some(error) = reply["error"].as_str() {
+                        bail!("thread read failed: {error}");
+                    }
+                    let data = &reply["data"];
+                    if let Some(thread) = data["thread"].as_object() {
+                        println!(
+                            "thread\t{}\t{}\t{}\t{}",
+                            thread["thread_id"].as_str().unwrap_or(""),
+                            thread["agent_id"].as_str().unwrap_or(""),
+                            thread["board_id"].as_str().unwrap_or(""),
+                            thread["provider"].as_str().unwrap_or("-"),
+                        );
+                    }
+                    for event in data["events"].as_array().cloned().unwrap_or_default() {
+                        println!(
+                            "{}\t{}\t{}\t{}\t{}",
+                            event["seq"].as_i64().unwrap_or_default(),
+                            event["kind"].as_str().unwrap_or(""),
+                            event["author"].as_str().unwrap_or(""),
+                            event["request_id"].as_str().unwrap_or("-"),
+                            event["body"].as_str().unwrap_or("").replace('\n', "\\n"),
+                        );
+                    }
+                }
+                "clear" => {
+                    ensure!(
+                        has_flag(rest, "--yes"),
+                        "thread clear is destructive; pass --yes explicitly"
+                    );
+                    let request_id = control_request_id("thread-clear");
+                    ws.send(Message::text(
+                        json!({
+                            "cmd": "thread_clear",
+                            "request_id": request_id,
+                            "agent_id": agent_id,
+                        })
+                        .to_string(),
+                    ))
+                    .await?;
+                    let expected = request_id.clone();
+                    let reply = wait_for(&mut ws, Duration::from_secs(10), move |v| {
+                        v["type"] == "thread_cleared" && v["request_id"] == expected
+                    })
+                    .await?;
+                    if let Some(error) = reply["error"].as_str() {
+                        bail!("thread clear failed: {error}");
+                    }
+                    println!(
+                        "cleared {} events from {}",
+                        reply["deleted"].as_u64().unwrap_or_default(),
+                        agent_id
+                    );
+                }
+                _ => usage(),
+            }
         }
         "agents" | "boards" => {
             let mut ws = connect().await?;

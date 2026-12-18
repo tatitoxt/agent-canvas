@@ -1,0 +1,700 @@
+//! Durable agent conversation threads.
+//!
+//! PTY processes and provider session ids are execution details. A thread is
+//! keyed to the stable canvas agent identity, so restarting or respawning a
+//! process appends to the same conversation instead of minting a new one.
+
+use super::Store;
+use anyhow::Result;
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// Per-event payload cap. The thread is an audit/conversation spine, not a
+/// second terminal scrollback database.
+pub const MAX_THREAD_EVENT_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentThread {
+    pub thread_id: String,
+    pub agent_id: String,
+    pub canvas_id: String,
+    pub board_id: String,
+    pub workspace_id: Option<String>,
+    pub worktree: String,
+    pub provider: Option<String>,
+    pub session_ref: Option<String>,
+    pub title: String,
+    pub state: String,
+    pub origin_thread_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ThreadEvent {
+    pub event_id: String,
+    pub thread_id: String,
+    pub seq: i64,
+    pub kind: String,
+    pub author: String,
+    pub body: String,
+    pub request_id: Option<String>,
+    pub metadata: Value,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ThreadEventsData {
+    pub thread: Option<AgentThread>,
+    pub events: Vec<ThreadEvent>,
+}
+
+pub fn thread_id_for_agent(agent_id: &str) -> String {
+    format!("thread-{agent_id}")
+}
+
+fn capped_text(text: impl Into<String>) -> (String, bool) {
+    let mut text = text.into();
+    while text.ends_with('\r') || text.ends_with('\n') {
+        text.pop();
+    }
+    if text.len() <= MAX_THREAD_EVENT_BYTES {
+        return (text, false);
+    }
+    let mut end = MAX_THREAD_EVENT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    (text, true)
+}
+
+pub fn terminal_input_text(bytes: &[u8]) -> (String, bool) {
+    let lossless = std::str::from_utf8(bytes).is_ok();
+    let (text, truncated) = capped_text(String::from_utf8_lossy(bytes).into_owned());
+    (text, truncated || !lossless)
+}
+
+fn metadata_value(text: String) -> Value {
+    serde_json::from_str(&text).unwrap_or_else(|_| json!({}))
+}
+
+fn thread_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentThread> {
+    Ok(AgentThread {
+        thread_id: row.get(0)?,
+        agent_id: row.get(1)?,
+        canvas_id: row.get(2)?,
+        board_id: row.get(3)?,
+        workspace_id: row.get(4)?,
+        worktree: row.get(5)?,
+        provider: row.get(6)?,
+        session_ref: row.get(7)?,
+        title: row.get(8)?,
+        state: row.get(9)?,
+        origin_thread_id: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+    })
+}
+
+fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadEvent> {
+    let metadata: String = row.get(7)?;
+    Ok(ThreadEvent {
+        event_id: row.get(0)?,
+        thread_id: row.get(1)?,
+        seq: row.get(2)?,
+        kind: row.get(3)?,
+        author: row.get(4)?,
+        body: row.get(5)?,
+        request_id: row.get(6)?,
+        metadata: metadata_value(metadata),
+        created_at: row.get(8)?,
+    })
+}
+
+const THREAD_COLUMNS: &str =
+    "thread_id, agent_id, canvas_id, board_id, workspace_id, worktree, provider, session_ref, title, state, origin_thread_id, created_at, updated_at";
+const EVENT_COLUMNS: &str =
+    "event_id, thread_id, seq, kind, author, body, request_id, metadata, created_at";
+
+fn ensure_thread_conn(
+    conn: &Connection,
+    canvas_id: &str,
+    agent_id: &str,
+) -> Result<Option<String>> {
+    let agent = conn
+        .query_row(
+            "SELECT a.name, a.command, a.worktree, a.workspace_id, COALESCE(a.board_id, 'main'),
+                    s.provider, s.session_id
+             FROM agents a
+             LEFT JOIN agent_sessions s ON s.agent_id = a.id
+             WHERE a.id = ?1",
+            [agent_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((name, command, worktree, workspace_id, board_id, provider, session_ref)) = agent
+    else {
+        return Ok(None);
+    };
+    let existing_active: Option<String> = conn
+        .query_row(
+            "SELECT thread_id FROM agent_threads WHERE agent_id = ?1 AND state = 'active' ORDER BY created_at DESC, thread_id DESC LIMIT 1",
+            [agent_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let thread_id = existing_active.unwrap_or_else(|| thread_id_for_agent(agent_id));
+    conn.execute(
+        "INSERT OR IGNORE INTO agent_threads
+         (thread_id, agent_id, canvas_id, board_id, workspace_id, worktree, provider, session_ref, title, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active')",
+        params![
+            thread_id,
+            agent_id,
+            canvas_id,
+            board_id,
+            workspace_id,
+            worktree,
+            provider.as_deref().or(Some(command.as_str())),
+            session_ref,
+            name,
+        ],
+    )?;
+    // Moving an agent must not fork its conversation. Keep location/provider
+    // metadata current while leaving title, creation time and origin intact.
+    conn.execute(
+        "UPDATE agent_threads SET board_id=?2, workspace_id=?3, worktree=?4,
+           provider=COALESCE(?5, provider), session_ref=COALESCE(?6, session_ref),
+           updated_at=datetime('now')
+         WHERE thread_id=?1 AND (
+           board_id IS NOT ?2 OR workspace_id IS NOT ?3 OR worktree IS NOT ?4 OR
+           (?5 IS NOT NULL AND provider IS NOT ?5) OR (?6 IS NOT NULL AND session_ref IS NOT ?6)
+         )",
+        params![
+            thread_id,
+            board_id,
+            workspace_id,
+            worktree,
+            provider,
+            session_ref
+        ],
+    )?;
+    Ok(Some(thread_id))
+}
+
+fn append_event_tx(
+    tx: &Transaction<'_>,
+    thread_id: &str,
+    kind: &str,
+    author: &str,
+    body: String,
+    request_id: Option<&str>,
+    metadata: Value,
+) -> Result<ThreadEvent> {
+    let (body, truncated) = capped_text(body);
+    let mut metadata = metadata;
+    if truncated {
+        metadata["truncated"] = json!(true);
+    }
+    let event_id = format!("event-{}", uuid::Uuid::new_v4().simple());
+    tx.execute(
+        "INSERT INTO thread_events
+         (event_id, thread_id, seq, kind, author, body, request_id, metadata)
+         VALUES (?1, ?2, COALESCE((SELECT MAX(seq) + 1 FROM thread_events WHERE thread_id = ?2), 1), ?3, ?4, ?5, ?6, ?7)",
+        params![
+            event_id,
+            thread_id,
+            kind,
+            author,
+            body,
+            request_id,
+            serde_json::to_string(&metadata)?
+        ],
+    )?;
+    let event = tx.query_row(
+        &format!("SELECT {EVENT_COLUMNS} FROM thread_events WHERE event_id = ?1"),
+        [&event_id],
+        event_from_row,
+    )?;
+    Ok(event)
+}
+
+impl Store {
+    /// Ensure the stable thread row for an existing agent. Missing rows are
+    /// backfilled lazily for databases migrated from before schema v31.
+    pub fn ensure_agent_thread(&self, agent_id: &str) -> Result<Option<AgentThread>> {
+        let conn = self.conn.lock().unwrap();
+        let Some(thread_id) = ensure_thread_conn(&conn, &self.canvas_id, agent_id)? else {
+            return Ok(None);
+        };
+        conn.query_row(
+            &format!("SELECT {THREAD_COLUMNS} FROM agent_threads WHERE thread_id = ?1"),
+            [&thread_id],
+            thread_from_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn agent_thread(&self, agent_id: &str) -> Result<Option<AgentThread>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!(
+                "SELECT {THREAD_COLUMNS} FROM agent_threads WHERE agent_id = ?1 AND state = 'active' ORDER BY created_at DESC, thread_id DESC LIMIT 1"
+            ),
+            [agent_id],
+            thread_from_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn threads_snapshot(&self) -> Result<Vec<AgentThread>> {
+        let conn = self.conn.lock().unwrap();
+        let mut query = conn.prepare(&format!(
+            "SELECT {THREAD_COLUMNS} FROM agent_threads ORDER BY created_at, thread_id"
+        ))?;
+        let rows = query.query_map([], thread_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Append one durable event. Returns None when the agent identity no
+    /// longer exists; threads never invent rows for arbitrary ids.
+    pub fn append_thread_event(
+        &self,
+        agent_id: &str,
+        kind: &str,
+        author: &str,
+        body: impl Into<String>,
+        request_id: Option<&str>,
+        metadata: Value,
+    ) -> Result<Option<ThreadEvent>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let Some(thread_id) = ensure_thread_conn(&tx, &self.canvas_id, agent_id)? else {
+            return Ok(None);
+        };
+        let event = append_event_tx(
+            &tx,
+            &thread_id,
+            kind,
+            author,
+            body.into(),
+            request_id,
+            metadata,
+        )?;
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// Finalize the coordinator receipt and record the corresponding thread
+    /// events in one SQLite transaction. A crash cannot persist a delivery
+    /// receipt while losing the operator-input half of the conversation spine.
+    pub fn finish_coordinator_input_with_thread(
+        &self,
+        agent_id: &str,
+        request_id: &str,
+        input_bytes: &[u8],
+        status: &str,
+        message: Option<&str>,
+    ) -> Result<Vec<ThreadEvent>> {
+        anyhow::ensure!(
+            matches!(status, "written" | "held" | "denied" | "rejected"),
+            "invalid coordinator input outcome"
+        );
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let updated = tx.execute(
+            "UPDATE coordinator_input_receipts SET status = ?2
+             WHERE request_id = ?1 AND status = 'pending'",
+            (request_id, status),
+        )?;
+        if updated == 0 {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM coordinator_input_receipts WHERE request_id = ?1)",
+                [request_id],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(exists, "coordinator input was not reserved");
+            tx.commit()?;
+            return Ok(Vec::new());
+        }
+        let Some(thread_id) = ensure_thread_conn(&tx, &self.canvas_id, agent_id)? else {
+            anyhow::bail!("conversation agent no longer exists");
+        };
+        let (text, lossy) = terminal_input_text(input_bytes);
+        let mut events = Vec::new();
+        if !text.is_empty() {
+            events.push(append_event_tx(
+                &tx,
+                &thread_id,
+                "operator_input",
+                "operator",
+                text,
+                Some(request_id),
+                json!({ "transport": "coordinator", "lossy": lossy }),
+            )?);
+        }
+        events.push(append_event_tx(
+            &tx,
+            &thread_id,
+            "delivery_receipt",
+            "canvas",
+            message.unwrap_or_default().to_string(),
+            Some(request_id),
+            json!({ "status": status }),
+        )?);
+        tx.commit()?;
+        Ok(events)
+    }
+
+    /// Start an intentional conversation bifurcation for the same durable
+    /// canvas agent. Respawn/resume must continue the active thread; only an
+    /// explicit fresh provider session calls this fork operation.
+    pub fn fork_agent_thread(&self, agent_id: &str) -> Result<Option<AgentThread>> {
+        let Some(origin) = self.ensure_agent_thread(agent_id)? else {
+            return Ok(None);
+        };
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE agent_threads SET state='archived', updated_at=datetime('now') WHERE thread_id=?1",
+            [&origin.thread_id],
+        )?;
+        let thread_id = format!("thread-{}", uuid::Uuid::new_v4().simple());
+        tx.execute(
+            "INSERT INTO agent_threads
+             (thread_id, agent_id, canvas_id, board_id, workspace_id, worktree, provider, session_ref, title, state, origin_thread_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, 'active', ?9)",
+            params![
+                thread_id,
+                origin.agent_id,
+                origin.canvas_id,
+                origin.board_id,
+                origin.workspace_id,
+                origin.worktree,
+                origin.provider,
+                origin.title,
+                origin.thread_id,
+            ],
+        )?;
+        let thread = tx.query_row(
+            &format!("SELECT {THREAD_COLUMNS} FROM agent_threads WHERE thread_id = ?1"),
+            [&thread_id],
+            thread_from_row,
+        )?;
+        tx.commit()?;
+        Ok(Some(thread))
+    }
+
+    /// Explicitly clear every conversation event belonging to this durable
+    /// agent, including archived fresh-session bifurcations. Thread identity
+    /// and metadata survive; retention is otherwise unlimited and automatic
+    /// deletion is deliberately absent.
+    pub fn clear_thread_events(&self, agent_id: &str) -> Result<Option<u64>> {
+        let conn = self.conn.lock().unwrap();
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_threads WHERE agent_id = ?1)",
+            [agent_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        let deleted = conn.execute(
+            "DELETE FROM thread_events WHERE thread_id IN (SELECT thread_id FROM agent_threads WHERE agent_id = ?1)",
+            [agent_id],
+        )? as u64;
+        conn.execute(
+            "UPDATE agent_threads SET updated_at=datetime('now') WHERE agent_id=?1",
+            [agent_id],
+        )?;
+        Ok(Some(deleted))
+    }
+
+    pub fn thread_events(
+        &self,
+        agent_id: &str,
+        after_seq: Option<i64>,
+        limit: usize,
+    ) -> Result<ThreadEventsData> {
+        let thread = match self.agent_thread(agent_id)? {
+            Some(thread) => Some(thread),
+            None => self.ensure_agent_thread(agent_id)?,
+        };
+        let Some(thread) = thread else {
+            return Ok(ThreadEventsData {
+                thread: None,
+                events: Vec::new(),
+            });
+        };
+        self.thread_events_for_thread(&thread.thread_id, after_seq, limit)
+    }
+
+    /// Resolve the active thread or validate that an explicit archived thread
+    /// belongs to the requested agent before paging it.
+    pub fn thread_events_scoped(
+        &self,
+        agent_id: &str,
+        thread_id: Option<&str>,
+        after_seq: Option<i64>,
+        limit: usize,
+    ) -> Result<ThreadEventsData> {
+        if let Some(thread_id) = thread_id {
+            let data = self.thread_events_for_thread(thread_id, after_seq, limit)?;
+            if data
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.agent_id != agent_id)
+            {
+                anyhow::bail!("conversation thread does not belong to this agent");
+            }
+            return Ok(data);
+        }
+        self.thread_events(agent_id, after_seq, limit)
+    }
+
+    /// Page one explicit thread, including archived bifurcation origins.
+    pub fn thread_events_for_thread(
+        &self,
+        thread_id: &str,
+        after_seq: Option<i64>,
+        limit: usize,
+    ) -> Result<ThreadEventsData> {
+        let conn = self.conn.lock().unwrap();
+        let thread = conn
+            .query_row(
+                &format!("SELECT {THREAD_COLUMNS} FROM agent_threads WHERE thread_id = ?1"),
+                [thread_id],
+                thread_from_row,
+            )
+            .optional()?;
+        let Some(thread) = thread else {
+            return Ok(ThreadEventsData {
+                thread: None,
+                events: Vec::new(),
+            });
+        };
+        let mut query = conn.prepare(&format!(
+            "SELECT {EVENT_COLUMNS} FROM thread_events
+             WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3"
+        ))?;
+        let rows = query.query_map(
+            params![
+                thread.thread_id.clone(),
+                after_seq.unwrap_or(0),
+                limit.clamp(1, 500) as i64
+            ],
+            event_from_row,
+        )?;
+        let events = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(ThreadEventsData {
+            thread: Some(thread),
+            events,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".canvas")).unwrap();
+        let store = Store::open(&dir.path().join(".canvas")).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn thread_events_survive_reopen_without_pid() {
+        let (dir, store) = store();
+        store
+            .agent_spawned(
+                "agent-1",
+                "Agent",
+                "bash",
+                ".canvas-worktrees/agent-1",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .reserve_coordinator_input("req-1", "agent-1", "main")
+            .unwrap();
+        store
+            .finish_coordinator_input_with_thread(
+                "agent-1",
+                "req-1",
+                b"hello durable thread\r",
+                "written",
+                None,
+            )
+            .unwrap();
+        drop(store);
+        let reopened = Store::open(&dir.path().join(".canvas")).unwrap();
+        let data = reopened.thread_events("agent-1", None, 100).unwrap();
+        let thread = data.thread.unwrap();
+        assert_eq!(thread.thread_id, "thread-agent-1");
+        assert_eq!(thread.provider.as_deref(), Some("bash"));
+        assert_eq!(data.events.len(), 2);
+        assert_eq!(data.events[0].kind, "operator_input");
+        assert_eq!(data.events[0].body, "hello durable thread");
+        assert_eq!(data.events[0].seq, 1);
+        assert_eq!(data.events[1].kind, "delivery_receipt");
+        assert_eq!(data.events[1].request_id.as_deref(), Some("req-1"));
+        assert_eq!(data.events[1].seq, 2);
+
+        assert_eq!(reopened.clear_thread_events("agent-1").unwrap(), Some(2));
+        let cleared = reopened.thread_events("agent-1", None, 100).unwrap();
+        assert!(
+            cleared.thread.is_some(),
+            "clearing events must preserve thread identity"
+        );
+        assert!(cleared.events.is_empty());
+    }
+
+    #[test]
+    fn fresh_conversations_fork_without_losing_origin() {
+        let (_dir, store) = store();
+        store
+            .agent_spawned(
+                "agent-fork",
+                "Agent",
+                "claude",
+                ".canvas-worktrees/agent-fork",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        let original = store.ensure_agent_thread("agent-fork").unwrap().unwrap();
+        store
+            .append_thread_event(
+                "agent-fork",
+                "operator_input",
+                "operator",
+                "before fork",
+                None,
+                json!({}),
+            )
+            .unwrap();
+        let forked = store.fork_agent_thread("agent-fork").unwrap().unwrap();
+        assert_ne!(forked.thread_id, original.thread_id);
+        assert_eq!(
+            forked.origin_thread_id.as_deref(),
+            Some(original.thread_id.as_str())
+        );
+        assert_eq!(
+            store.agent_thread("agent-fork").unwrap().unwrap().thread_id,
+            forked.thread_id
+        );
+        store
+            .append_thread_event(
+                "agent-fork",
+                "operator_input",
+                "operator",
+                "after fork",
+                None,
+                json!({}),
+            )
+            .unwrap();
+        let events = store.thread_events("agent-fork", None, 20).unwrap().events;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].body, "after fork");
+        let archived = store
+            .thread_events_scoped("agent-fork", Some(&original.thread_id), None, 20)
+            .unwrap();
+        assert_eq!(archived.events.len(), 1);
+        assert_eq!(archived.events[0].body, "before fork");
+        assert!(store
+            .thread_events_scoped("other-agent", Some(&original.thread_id), None, 20)
+            .is_err());
+        assert_eq!(store.clear_thread_events("agent-fork").unwrap(), Some(2));
+        assert!(store
+            .thread_events_scoped("agent-fork", Some(&original.thread_id), None, 20)
+            .unwrap()
+            .events
+            .is_empty());
+        assert!(store
+            .thread_events("agent-fork", None, 20)
+            .unwrap()
+            .events
+            .is_empty());
+    }
+
+    #[test]
+    fn events_are_isolated_between_agents_and_page_by_sequence() {
+        let (_dir, store) = store();
+        for agent in ["agent-a", "agent-b"] {
+            store
+                .agent_spawned(
+                    agent,
+                    agent,
+                    "bash",
+                    ".canvas-worktrees/x",
+                    None,
+                    "supervised",
+                    None,
+                    None,
+                )
+                .unwrap();
+            store
+                .append_thread_event(
+                    agent,
+                    "operator_input",
+                    "operator",
+                    format!("hello {agent}"),
+                    None,
+                    json!({}),
+                )
+                .unwrap();
+        }
+        let a = store.thread_events("agent-a", None, 20).unwrap();
+        let b = store.thread_events("agent-b", None, 20).unwrap();
+        assert_eq!(a.events.len(), 1);
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(a.events[0].body, "hello agent-a");
+        assert_eq!(b.events[0].body, "hello agent-b");
+        assert!(store
+            .thread_events("agent-a", Some(1), 20)
+            .unwrap()
+            .events
+            .is_empty());
+    }
+
+    #[test]
+    fn empty_or_missing_agents_do_not_invent_threads() {
+        let (_dir, store) = store();
+        assert!(store.ensure_agent_thread("missing").unwrap().is_none());
+        assert!(store
+            .thread_events("missing", None, 10)
+            .unwrap()
+            .events
+            .is_empty());
+    }
+
+    #[test]
+    fn terminal_input_caps_large_payloads() {
+        let input = vec![b'x'; MAX_THREAD_EVENT_BYTES + 10];
+        let (text, truncated) = terminal_input_text(&input);
+        assert!(truncated);
+        assert_eq!(text.len(), MAX_THREAD_EVENT_BYTES);
+    }
+}

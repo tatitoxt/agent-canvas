@@ -253,6 +253,7 @@ pub fn coordinator_input(
     }
 
     let decoded = base64::engine::general_purpose::STANDARD.decode(&request.data);
+    let decoded_bytes = decoded.as_ref().ok().cloned();
     let (status, message) = match decoded {
         Err(_) => (
             Rejected,
@@ -299,8 +300,15 @@ pub fn coordinator_input(
         Rejected => "rejected",
         Unconfirmed => return unconfirmed(),
     };
-    if let Err(error) = store.finish_coordinator_input(&request.request_id, saved_status) {
-        tracing::warn!(%error, "could not finalize coordinator input receipt");
+    let input_bytes = decoded_bytes.as_deref().unwrap_or(&[]);
+    if let Err(error) = store.finish_coordinator_input_with_thread(
+        &request.agent_id,
+        &request.request_id,
+        input_bytes,
+        saved_status,
+        message.as_deref(),
+    ) {
+        tracing::warn!(%error, "could not finalize coordinator input receipt and durable thread events");
         return unconfirmed();
     }
     CoordinatorInputReceipt { status, message }
@@ -797,6 +805,21 @@ impl Orchestrator {
         if let Some(prepared) = &prepared_session {
             if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
                 tracing::warn!(error = %e, "failed to persist provider session descriptor");
+            }
+        }
+        if let Err(error) = self.store.ensure_agent_thread(&id) {
+            tracing::warn!(error = %error, agent_id = %id, "failed to ensure durable conversation thread");
+        }
+        if let Some(text) = initial_input {
+            if let Err(error) = self.store.append_thread_event(
+                &id,
+                "system_input",
+                "canvas",
+                text,
+                None,
+                serde_json::json!({ "transport": "initial_input" }),
+            ) {
+                tracing::warn!(error = %error, agent_id = %id, "failed to record initial thread input");
             }
         }
         Ok((id, board, ready_tx))
@@ -1302,6 +1325,11 @@ impl Orchestrator {
             }
             prepared.descriptor
         });
+        if let Err(error) = self.store.fork_agent_thread(&id) {
+            tracing::warn!(%error, agent_id = %id, "failed to fork durable conversation thread for fresh session");
+        } else if let Err(error) = self.store.ensure_agent_thread(&id) {
+            tracing::warn!(%error, agent_id = %id, "failed to refresh fresh conversation thread metadata");
+        }
         let worktree = self
             .agents
             .worktree(&id)
@@ -1727,6 +1755,16 @@ impl Orchestrator {
         match bytes {
             Some(b) => {
                 self.agents.write(agent_id, &b).map_err(|e| e.to_string())?;
+                if let Err(error) = self.store.append_thread_event(
+                    agent_id,
+                    "approval",
+                    "operator",
+                    "",
+                    None,
+                    serde_json::json!({ "decision": "approved" }),
+                ) {
+                    tracing::warn!(%error, agent_id = %agent_id, "failed to record durable input approval");
+                }
                 self.emit_control(ServerMsg::ApprovalResolved {
                     agent_id: agent_id.to_string(),
                     approved: true,
@@ -1746,6 +1784,16 @@ impl Orchestrator {
             .is_none()
         {
             return Err("no pending input to deny".to_string());
+        }
+        if let Err(error) = self.store.append_thread_event(
+            agent_id,
+            "approval",
+            "operator",
+            "",
+            None,
+            serde_json::json!({ "decision": "denied" }),
+        ) {
+            tracing::warn!(%error, agent_id = %agent_id, "failed to record durable input denial");
         }
         self.emit_control(ServerMsg::ApprovalResolved {
             agent_id: agent_id.to_string(),
@@ -2033,6 +2081,20 @@ mod resume_tests {
             .automation_manual_started("fresh-automation", "fresh-custom-id", 5, "deny")
             .unwrap();
         store.agent_status("fresh-custom-id", "exited").unwrap();
+        store
+            .append_thread_event(
+                "fresh-custom-id",
+                "operator_input",
+                "operator",
+                "before fresh session",
+                None,
+                serde_json::json!({}),
+            )
+            .unwrap();
+        let original_thread = store
+            .agent_thread("fresh-custom-id")
+            .unwrap()
+            .expect("initial durable thread");
         let agents = Arc::new(AgentManager::new());
         let cwd_path = temp.path().join("fresh-cwd.txt");
         agents.set_env("CANVAS_TEST_CWD", cwd_path.to_string_lossy().as_ref());
@@ -2049,6 +2111,24 @@ mod resume_tests {
             "a fresh conversation must not inherit the prior automation run's policy"
         );
         assert_ne!(agents.status(&fresh_id), Some("exited"));
+        let fresh_thread = store
+            .agent_thread(&fresh_id)
+            .unwrap()
+            .expect("fresh durable thread");
+        assert_ne!(fresh_thread.thread_id, original_thread.thread_id);
+        assert_eq!(
+            fresh_thread.origin_thread_id.as_deref(),
+            Some(original_thread.thread_id.as_str()),
+            "fresh provider sessions fork the durable conversation while respawn/resume keep it"
+        );
+        assert!(
+            store
+                .thread_events(&fresh_id, None, 20)
+                .unwrap()
+                .events
+                .is_empty(),
+            "the forked conversation starts empty instead of copying terminal scrollback"
+        );
         for _ in 0..100 {
             if cwd_path.exists() {
                 break;

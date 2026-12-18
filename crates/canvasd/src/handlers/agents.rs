@@ -598,6 +598,11 @@ pub(crate) fn handle_fresh_agent_session(
                     warn!(%error, "failed to persist fresh provider session descriptor");
                 }
             }
+            if let Err(error) = state.store.fork_agent_thread(&id) {
+                warn!(%error, agent_id = %id, "failed to fork durable conversation thread for fresh session");
+            } else if let Err(error) = state.store.ensure_agent_thread(&id) {
+                warn!(%error, agent_id = %id, "failed to refresh fresh conversation thread metadata");
+            }
             let _ = ready.send(());
             let worktree = state
                 .agents
@@ -922,10 +927,22 @@ pub(crate) fn handle_approve_input(
             .map_err(|error| error.to_string())
     });
     match result {
-        Ok(()) => send_control(ServerMsg::ApprovalResolved {
-            agent_id,
-            approved: true,
-        }),
+        Ok(()) => {
+            if let Err(error) = state.store.append_thread_event(
+                &agent_id,
+                "approval",
+                "operator",
+                "",
+                None,
+                serde_json::json!({ "decision": "approved" }),
+            ) {
+                warn!(%error, agent_id = %agent_id, "failed to record durable input approval");
+            }
+            send_control(ServerMsg::ApprovalResolved {
+                agent_id,
+                approved: true,
+            });
+        }
         Err(message) => {
             let pending = message.is_some();
             send_control(ServerMsg::ApprovalFailed {
@@ -950,6 +967,16 @@ pub(crate) fn handle_deny_input(
         .remove(&agent_id)
         .is_some()
     {
+        if let Err(error) = state.store.append_thread_event(
+            &agent_id,
+            "approval",
+            "operator",
+            "",
+            None,
+            serde_json::json!({ "decision": "denied" }),
+        ) {
+            warn!(%error, agent_id = %agent_id, "failed to record durable input denial");
+        }
         send_control(ServerMsg::ApprovalResolved {
             agent_id,
             approved: false,
