@@ -97,11 +97,17 @@ export function MobileTriage() {
     const theme = localStorage.getItem("cv-theme") ?? "obsidian";
     document.documentElement.dataset.theme = theme;
     document.title = "Siurana triage";
+    // The credential is fragment-carried, so changing it does not navigate or
+    // reload by itself. A stale operator socket must never survive when the
+    // operator pastes/scans a watch token into the same tab.
+    const reloadForCredentialChange = () => window.location.reload();
+    window.addEventListener("hashchange", reloadForCredentialChange);
+    return () => window.removeEventListener("hashchange", reloadForCredentialChange);
   }, []);
 
   useEffect(() => {
     if (!confirmAlways) return;
-    const timeout = window.setTimeout(() => setConfirmAlways(null), 8_000);
+    const timeout = window.setTimeout(() => setConfirmAlways(null), 15_000);
     return () => window.clearTimeout(timeout);
   }, [confirmAlways]);
 

@@ -284,4 +284,12 @@
     flex-direction: column;
     gap: 8px;
   }
+
+  .mobile-triage-actions.confirm {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .mobile-triage-actions.confirm span {
+    grid-column: 1 / -1;
+  }
 }
