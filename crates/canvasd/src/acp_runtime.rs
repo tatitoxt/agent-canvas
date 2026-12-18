@@ -384,6 +384,7 @@ async fn run_session(
     );
 
     let mut prompt_active = false;
+    let mut cancel_active = false;
     let mut pending_permissions: HashMap<u64, PendingPermission> = HashMap::new();
     let mut next_permission_id = 1_u64;
     loop {
@@ -404,6 +405,7 @@ async fn run_session(
                             match session.send_prompt(text) {
                                 Ok(()) => {
                                     prompt_active = true;
+                                    cancel_active = false;
                                     let _ = ack.send(Ok(()));
                                 }
                                 Err(error) => {
@@ -418,6 +420,7 @@ async fn run_session(
                         } else {
                             match session.connection().send_notification(CancelNotification::new(session.session_id().clone())) {
                                 Ok(_) => {
+                                    cancel_active = true;
                                     cancel_pending_permissions(&mut pending_permissions, &events);
                                     let _ = ack.send(Ok(()));
                                 }
@@ -496,6 +499,7 @@ async fn run_session(
                 match message {
                     SessionMessage::PromptResponse(response) => {
                         prompt_active = false;
+                        cancel_active = false;
                         let (stop_reason, error) = match response {
                             Ok(response) => (
                                 serde_json::to_value(response.stop_reason)
@@ -526,16 +530,38 @@ async fn run_session(
                             let request_session_id = request.session_id.0.to_string();
                             let tool_call = request.tool_call.clone();
                             let options = request.options.clone();
-                            pending_permissions.insert(permission_id, PendingPermission {
-                                request,
-                                responder: responder.cast(),
-                            });
                             emit(&events, AcpRuntimeEvent::PermissionRequested {
                                 permission_id,
-                                session_id: request_session_id,
+                                session_id: request_session_id.clone(),
                                 tool_call,
                                 options,
                             });
+                            let pending = PendingPermission {
+                                request,
+                                responder: responder.cast(),
+                            };
+                            if cancel_active {
+                                match pending.responder.respond(RequestPermissionResponse::new(
+                                    RequestPermissionOutcome::Cancelled,
+                                )) {
+                                    Ok(()) => {
+                                        emit(&events, AcpRuntimeEvent::PermissionResolved {
+                                            permission_id,
+                                            session_id: request_session_id,
+                                            decision: "cancelled".to_string(),
+                                        });
+                                    }
+                                    Err(error) => {
+                                        emit(&events, AcpRuntimeEvent::PermissionResolved {
+                                            permission_id,
+                                            session_id: request_session_id,
+                                            decision: format!("cancel_response_failed:{error}"),
+                                        });
+                                    }
+                                }
+                            } else {
+                                pending_permissions.insert(permission_id, pending);
+                            }
                         }
                         Dispatch::Request(_, responder) => {
                             responder.respond_with_error(agent_client_protocol::Error::method_not_found())?;
@@ -709,7 +735,17 @@ for line in sys.stdin:
     elif method == "session/prompt":
         pending = msg["id"]
     elif method == "session/cancel" and pending is not None:
-        send({"jsonrpc":"2.0","id":pending,"result":{"stopReason":"cancelled"}})
+        send({"jsonrpc":"2.0","id":"perm-late","method":"session/request_permission","params":{
+            "sessionId": msg["params"]["sessionId"],
+            "toolCall": {"toolCallId":"late-tool","title":"Late fixture command"},
+            "options": [{"optionId":"allow","name":"Allow once","kind":"allow_once"}]
+        }})
+    elif method is None and msg.get("id") == "perm-late" and pending is not None:
+        outcome = msg.get("result", {}).get("outcome", {})
+        if outcome.get("outcome") != "cancelled":
+            send({"jsonrpc":"2.0","id":pending,"error":{"code":-32000,"message":"late permission was not cancelled"}})
+        else:
+            send({"jsonrpc":"2.0","id":pending,"result":{"stopReason":"cancelled"}})
         pending = None
 "#,
         )
@@ -806,6 +842,21 @@ for line in sys.stdin:
         let overlap = runtime.send_prompt("second").await.unwrap_err();
         assert!(overlap.to_string().contains("already active"));
         runtime.cancel_prompt().await.unwrap();
+        let permission_id = match next_event(&mut rx).await {
+            AcpRuntimeEvent::PermissionRequested { permission_id, .. } => permission_id,
+            event => panic!("unexpected late permission event: {event:?}"),
+        };
+        match next_event(&mut rx).await {
+            AcpRuntimeEvent::PermissionResolved {
+                permission_id: resolved,
+                decision,
+                ..
+            } => {
+                assert_eq!(resolved, permission_id);
+                assert_eq!(decision, "cancelled");
+            }
+            event => panic!("unexpected late permission resolution: {event:?}"),
+        }
         match next_event(&mut rx).await {
             AcpRuntimeEvent::PromptFinished { stop_reason, .. } => {
                 assert_eq!(stop_reason.as_deref(), Some("cancelled"))
