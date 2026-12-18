@@ -4,6 +4,7 @@
 pub mod bots;
 pub mod connectors;
 pub mod tasks;
+pub mod threads;
 use anyhow::{Context, Result};
 use fs2::FileExt;
 use rusqlite::{Connection, Error as SqliteError, ErrorCode, OpenFlags, OptionalExtension};
@@ -14,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 30;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 31;
 const PENDING_RESTORE: &str = "restore-pending.db";
 
 /// Maximum durable image evidence payload. SQLite length is checked before
@@ -933,7 +934,55 @@ impl Store {
                     created_at TEXT NOT NULL DEFAULT(datetime('now')),
                     PRIMARY KEY(task_id,artifact_id)
                 );
+                CREATE TABLE IF NOT EXISTS agent_threads (
+                    thread_id TEXT NOT NULL PRIMARY KEY,
+                    agent_id TEXT NOT NULL,
+                    canvas_id TEXT NOT NULL,
+                    board_id TEXT NOT NULL,
+                    workspace_id TEXT,
+                    worktree TEXT NOT NULL,
+                    provider TEXT,
+                    session_ref TEXT,
+                    title TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'active',
+                    origin_thread_id TEXT,
+                    created_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT(datetime('now'))
+                );
+                CREATE INDEX IF NOT EXISTS agent_threads_canvas_board
+                  ON agent_threads(canvas_id,board_id,agent_id);
+                CREATE TABLE IF NOT EXISTS thread_events (
+                    event_id TEXT NOT NULL PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    author TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',
+                    request_id TEXT,
+                    metadata TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    UNIQUE(thread_id,seq)
+                );
+                CREATE INDEX IF NOT EXISTS thread_events_thread_seq
+                  ON thread_events(thread_id,seq);
+                CREATE INDEX IF NOT EXISTS thread_events_request
+                  ON thread_events(request_id,kind);
 ",
+            )?;
+            // v30 → v31: backfill one stable conversation thread for each
+            // pre-existing agent. The thread id intentionally derives from the
+            // durable agent id rather than a PID or provider process.
+            migration.execute(
+                "INSERT OR IGNORE INTO agent_threads
+                 (thread_id, agent_id, canvas_id, board_id, workspace_id, worktree, provider, session_ref, title, state, created_at, updated_at)
+                 SELECT 'thread-' || a.id, a.id,
+                        (SELECT value FROM metadata WHERE key = 'canvas_id'),
+                        COALESCE(a.board_id, 'main'), a.workspace_id, a.worktree,
+                        COALESCE(s.provider, a.command), s.session_id, a.name, 'active',
+                        COALESCE(a.created_at, datetime('now')), COALESCE(a.created_at, datetime('now'))
+                 FROM agents a
+                 LEFT JOIN agent_sessions s ON s.agent_id = a.id",
+                [],
             )?;
             migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             migration.commit()?;
@@ -1523,6 +1572,8 @@ impl Store {
             ("plan_task_deps", 29),
             ("plan_task_events", 29),
             ("plan_task_artifacts", 29),
+            ("agent_threads", 31),
+            ("thread_events", 31),
         ];
         for (table, introduced_in) in required_tables {
             if schema_version < introduced_in {
@@ -1626,6 +1677,40 @@ impl Store {
                 "database snapshot schema {schema_version} contains oversized artifact evidence"
             );
         }
+        if schema_version >= 31 {
+            let thread_columns_valid: bool = conn.query_row(
+                "SELECT COUNT(*) = 13 AND SUM(upper(type) = 'TEXT' AND [notnull] = 1 AND (
+                    (name = 'thread_id' AND pk = 1) OR
+                    (name IN ('agent_id','canvas_id','board_id','worktree','title','state','created_at','updated_at') AND pk = 0)
+                 )) >= 9 AND EXISTS (
+                    SELECT 1 FROM pragma_table_info('agent_threads') WHERE name = 'agent_id'
+                 ) AND EXISTS (
+                    SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'agent_threads_canvas_board'
+                 ) FROM pragma_table_info('agent_threads')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                thread_columns_valid,
+                "database snapshot schema {schema_version} has invalid agent thread columns"
+            );
+            let event_columns_valid: bool = conn.query_row(
+                "SELECT COUNT(*) = 9 AND SUM(upper(type) = 'TEXT' AND [notnull] = 1 AND (
+                    (name = 'event_id' AND pk = 1) OR
+                    (name IN ('thread_id','kind','author','body','metadata','created_at') AND pk = 0)
+                 )) >= 7 AND EXISTS (
+                    SELECT 1 FROM pragma_table_info('thread_events') WHERE name = 'seq' AND upper(type) = 'INTEGER'
+                 ) AND EXISTS (
+                    SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_events_thread_seq'
+                 ) FROM pragma_table_info('thread_events')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                event_columns_valid,
+                "database snapshot schema {schema_version} has invalid thread event columns"
+            );
+        }
         if schema_version >= 20 {
             let receipt_columns_valid: bool = conn.query_row(
                 "SELECT COUNT(*) = 4 AND SUM(upper(type) = 'TEXT' AND [notnull] = 1 AND (
@@ -1659,6 +1744,8 @@ impl Store {
             ("connector_grants", "SELECT COUNT(*) FROM connector_grants"),
             ("connector_audit", "SELECT COUNT(*) FROM connector_audit"),
             ("plan_tasks", "SELECT COUNT(*) FROM plan_tasks"),
+            ("agent_threads", "SELECT COUNT(*) FROM agent_threads"),
+            ("thread_events", "SELECT COUNT(*) FROM thread_events"),
             ("plan_task_deps", "SELECT COUNT(*) FROM plan_task_deps"),
             ("plan_task_events", "SELECT COUNT(*) FROM plan_task_events"),
             (
@@ -4299,6 +4386,51 @@ mod delegation_receipt_tests {
             .unwrap();
         assert_eq!(artifact.8, None);
         assert!(!artifact.9);
+    }
+
+    #[test]
+    fn migration_backfills_agent_threads() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store
+            .agent_spawned(
+                "legacy-thread-agent",
+                "worker",
+                "bash",
+                ".canvas-worktrees/legacy-thread-agent",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute_batch(
+                "DROP TABLE thread_events;
+                 DROP TABLE agent_threads;
+                 PRAGMA user_version = 30;",
+            )
+            .unwrap();
+        }
+        drop(store);
+
+        let reopened = Store::open(root.path()).unwrap();
+        let version: u32 = reopened
+            .conn
+            .lock()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        let thread = reopened
+            .agent_thread("legacy-thread-agent")
+            .unwrap()
+            .expect("migration should backfill the stable thread");
+        assert_eq!(thread.thread_id, "thread-legacy-thread-agent");
+        assert_eq!(thread.board_id, "main");
+        assert_eq!(thread.worktree, ".canvas-worktrees/legacy-thread-agent");
+        assert_eq!(thread.provider.as_deref(), Some("bash"));
     }
 
     #[test]

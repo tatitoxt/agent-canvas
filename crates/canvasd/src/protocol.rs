@@ -563,6 +563,24 @@ pub enum ClientMsg {
     Transcript {
         agent_id: String,
     },
+    /// Read the durable conversation spine for one agent. This is metadata
+    /// and append-only operator/receipt events, never terminal scrollback.
+    ThreadEventsRead {
+        request_id: String,
+        agent_id: String,
+        after_seq: Option<i64>,
+        limit: Option<usize>,
+        /// Explicit archived/active thread to page. When absent, the agent's
+        /// current active conversation is used.
+        #[serde(default)]
+        thread_id: Option<String>,
+    },
+    /// Explicit operator-initiated history deletion. There is no automatic
+    /// retention sweep; clearing is always a deliberate destructive action.
+    ThreadClear {
+        request_id: String,
+        agent_id: String,
+    },
     /// Full unified diff of the agent's uncommitted worktree changes.
     DiffDetail {
         agent_id: String,
@@ -643,6 +661,7 @@ impl ClientMsg {
                 | ClientMsg::MemoryRead { .. }
                 | ClientMsg::MemoryCardsRead { .. }
                 | ClientMsg::Transcript { .. }
+                | ClientMsg::ThreadEventsRead { .. }
                 | ClientMsg::DiffDetail { .. }
         )
     }
@@ -715,6 +734,18 @@ pub enum ServerMsg {
     TaskBranches {
         request_id: String,
         branches: Vec<String>,
+        error: Option<String>,
+    },
+    ThreadEvents {
+        request_id: String,
+        agent_id: String,
+        data: Option<crate::store::threads::ThreadEventsData>,
+        error: Option<String>,
+    },
+    ThreadCleared {
+        request_id: String,
+        agent_id: String,
+        deleted: u64,
         error: Option<String>,
     },
     ConnectorListResult {
@@ -978,6 +1009,11 @@ pub enum ServerMsg {
         delegations: Vec<SnapshotDelegation>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         coordinator_input_receipts: Vec<SnapshotCoordinatorInputReceipt>,
+        /// Stable conversation-thread metadata keyed to durable agent ids.
+        /// Event bodies stay out of snapshots and are paged through
+        /// ThreadEventsRead instead.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        threads: Vec<crate::store::threads::AgentThread>,
         workspaces: Vec<SnapshotWorkspace>,
         layout: std::collections::HashMap<String, (f64, f64)>,
         /// Held supervised inputs: agent_id → the line awaiting approval.

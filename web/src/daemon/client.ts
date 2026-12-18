@@ -22,6 +22,39 @@ export type SnapshotCoordinatorInput = {
   status: Exclude<CoordinatorInputStatus, "unconfirmed"> | "pending";
 };
 
+export type AgentThread = {
+  thread_id: string;
+  agent_id: string;
+  canvas_id: string;
+  board_id: string;
+  workspace_id?: string | null;
+  worktree: string;
+  provider?: string | null;
+  session_ref?: string | null;
+  title: string;
+  state: string;
+  origin_thread_id?: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ThreadEvent = {
+  event_id: string;
+  thread_id: string;
+  seq: number;
+  kind: string;
+  author: string;
+  body: string;
+  request_id?: string | null;
+  metadata?: Record<string, unknown>;
+  created_at: string;
+};
+
+export type ThreadEventsData = {
+  thread?: AgentThread | null;
+  events: ThreadEvent[];
+};
+
 export const COORDINATOR_INPUT_TIMEOUT_MS = 5_000;
 const VAULT_WRITE_WS_SAFE_TEXT_BYTES = 1024 * 1024;
 const VAULT_WRITE_HTTP_MAX_BYTES = 64 * 1024 * 1024;
@@ -445,6 +478,8 @@ export type ServerMsg =
   | { type: "delegation_already_accepted"; request_id: string; edge_id: string; from: string; to: string }
   | { type: "delegation_dispatch_uncertain"; request_id: string; from: string; name: string; message: string }
   | { type: "coordinator_input_result"; request_id: string; agent_id: string; status: CoordinatorInputStatus; message?: string | null }
+  | { type: "thread_events"; request_id: string; agent_id: string; data?: ThreadEventsData | null; error?: string | null }
+  | { type: "thread_cleared"; request_id: string; agent_id: string; deleted: number; error?: string | null }
   | { type: "delegation_reassigned"; edge_id: string; previous_to: string; to: string }
   | { type: "result"; edge_id: string; summary: string; files?: number }
   | { type: "delegation_failed"; edge_id: string }
@@ -460,6 +495,7 @@ export type ServerMsg =
       agents: SnapshotAgent[];
       delegations?: SnapshotDelegation[];
       coordinator_input_receipts?: SnapshotCoordinatorInput[];
+      threads?: AgentThread[];
       workspaces?: SnapshotWorkspace[];
       layout: Record<string, [number, number]>;
       approvals?: Record<string, string>;
@@ -619,6 +655,26 @@ export class CanvasClient {
           this.planTaskRequests.get(msg.request_id)?.(msg.data, msg.error);
           return;
         }
+        if (msg.type === "thread_events") {
+          const pending = this.threadRequests.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.threadRequests.delete(msg.request_id);
+            if (msg.error) pending.reject(new Error(msg.error));
+            else pending.resolve(msg.data ?? { events: [] });
+          }
+          return;
+        }
+        if (msg.type === "thread_cleared") {
+          const pending = this.threadClearRequests.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.threadClearRequests.delete(msg.request_id);
+            if (msg.error) pending.reject(new Error(msg.error));
+            else pending.resolve(msg.deleted);
+          }
+          return;
+        }
         if (msg.type === "task_branches") {
           this.branchRequests.get(msg.request_id)?.(msg.branches, msg.error);
           return;
@@ -687,6 +743,7 @@ export class CanvasClient {
           this.supportsGitShipPaths = msg.features?.includes("git_ship_paths") ?? false;
           this.supportsForkOutput = msg.features?.includes("fork_output") ?? false;
           this.supportsPlanTaskLaunch = msg.features?.includes("plan_task_launch") ?? false;
+          this.supportsAgentThreads = msg.features?.includes("agent_threads") ?? false;
           this.supportsSlackConnectors = msg.features?.includes("connectors_slack_post") ?? false;
           this.supportsSlackGrantDelete = msg.features?.includes("connectors_slack_grant_delete") ?? false;
         }
@@ -841,6 +898,16 @@ export class CanvasClient {
         pending.reject(new Error("Connection closed before Slack confirmed the post; check the channel before retrying."));
         this.slackPostRequests.delete(id);
       }
+      for (const [id, pending] of this.threadRequests) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before the conversation thread loaded."));
+        this.threadRequests.delete(id);
+      }
+      for (const [id, pending] of this.threadClearRequests) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before the conversation thread was cleared."));
+        this.threadClearRequests.delete(id);
+      }
       for (const finish of Array.from(this.planTaskRequests.values())) {
         finish(null, "Connection closed before the plan task action was confirmed.");
       }
@@ -937,6 +1004,48 @@ export class CanvasClient {
       const timer = window.setTimeout(() => finish(null, "Request unconfirmed. Refresh to check."), 8000);
       this.planTaskRequests.set(request_id, finish);
       if (!this.send({ cmd: "plan_tasks", action, request_id }, false)) finish(null, "Offline");
+    });
+  }
+
+  private threadRequests = new Map<string, { resolve: (data: ThreadEventsData) => void; reject: (error: Error) => void; timeout: number }>();
+  private threadClearRequests = new Map<string, { resolve: (deleted: number) => void; reject: (error: Error) => void; timeout: number }>();
+  private supportsAgentThreads = false;
+
+  get agentThreadsSupported(): boolean {
+    return this.supportsAgentThreads;
+  }
+
+  threadEvents(agentId: string, afterSeq = 0, limit = 200, threadId?: string): Promise<ThreadEventsData> {
+    if (!this.supportsAgentThreads) return Promise.reject(new Error("This Canvas daemon does not support durable conversation threads yet."));
+    const requestId = uuidV4();
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.threadRequests.delete(requestId);
+        reject(new Error("Timed out loading the durable conversation thread."));
+      }, 10_000);
+      this.threadRequests.set(requestId, { resolve, reject, timeout });
+      if (!this.send({ cmd: "thread_events_read", request_id: requestId, agent_id: agentId, after_seq: afterSeq, limit, thread_id: threadId }, false)) {
+        window.clearTimeout(timeout);
+        this.threadRequests.delete(requestId);
+        reject(new Error("Control connection is offline."));
+      }
+    });
+  }
+
+  threadClear(agentId: string): Promise<number> {
+    if (!this.supportsAgentThreads) return Promise.reject(new Error("This Canvas daemon does not support durable conversation threads yet."));
+    const requestId = uuidV4();
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.threadClearRequests.delete(requestId);
+        reject(new Error("Timed out clearing the durable conversation thread."));
+      }, 10_000);
+      this.threadClearRequests.set(requestId, { resolve, reject, timeout });
+      if (!this.send({ cmd: "thread_clear", request_id: requestId, agent_id: agentId }, false)) {
+        window.clearTimeout(timeout);
+        this.threadClearRequests.delete(requestId);
+        reject(new Error("Control connection is offline."));
+      }
     });
   }
 

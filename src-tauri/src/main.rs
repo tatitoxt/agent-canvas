@@ -372,6 +372,34 @@ fn plan_tasks(
 }
 
 #[tauri::command]
+fn thread_events(
+    state: State<'_, CanvasState>,
+    agent_id: String,
+    after_seq: Option<i64>,
+    limit: Option<usize>,
+    thread_id: Option<String>,
+) -> Result<canvasd::store::threads::ThreadEventsData, String> {
+    state
+        .store
+        .thread_events_scoped(
+            &agent_id,
+            thread_id.as_deref(),
+            after_seq,
+            limit.unwrap_or(200),
+        )
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn thread_clear(state: State<'_, CanvasState>, agent_id: String) -> Result<u64, String> {
+    state
+        .store
+        .clear_thread_events(&agent_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "conversation thread not found".to_string())
+}
+
+#[tauri::command]
 fn task_branches(
     state: State<'_, CanvasState>,
     workspace_id: Option<String>,
@@ -6162,6 +6190,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bots,
             plan_tasks,
+            thread_events,
+            thread_clear,
             task_branches,
             spawn_agent,
             respawn_agent,

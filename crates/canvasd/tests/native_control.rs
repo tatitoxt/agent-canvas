@@ -1954,3 +1954,91 @@ async fn native_agent_slack_post_uses_grants_secret_store_and_audit() {
 
     let _ = server.orchestrator.confirm_destructive(&agent, "kill");
 }
+
+#[tokio::test]
+async fn canvasctl_thread_show_and_clear_are_operator_only_and_explicit() {
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "thread-agent",
+            "Thread Agent",
+            "bash",
+            ".canvas-worktrees/thread-agent",
+            None,
+            "auto",
+            None,
+            None,
+        )
+        .unwrap();
+    server
+        .orchestrator
+        .store
+        .reserve_coordinator_input("thread-req-1", "thread-agent", "main")
+        .unwrap();
+    server
+        .orchestrator
+        .store
+        .finish_coordinator_input_with_thread(
+            "thread-agent",
+            "thread-req-1",
+            b"inspect the workspace\r",
+            "written",
+            None,
+        )
+        .unwrap();
+
+    let show = server.ctl(&["thread", "show", "thread-agent"], None).await;
+    assert!(
+        show.status.success(),
+        "thread show failed: {}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&show.stdout);
+    assert!(stdout.contains("thread-thread-agent"), "{stdout}");
+    assert!(stdout.contains("operator_input"), "{stdout}");
+    assert!(stdout.contains("inspect the workspace"), "{stdout}");
+    assert!(stdout.contains("delivery_receipt"), "{stdout}");
+
+    let agent_token = server.auth.issue_agent_token("thread-agent");
+    let denied = server
+        .ctl_with_token(
+            &["thread", "show", "thread-agent"],
+            Some("thread-agent"),
+            &agent_token,
+        )
+        .await;
+    assert!(!denied.status.success());
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("operator identity"),
+        "{}",
+        String::from_utf8_lossy(&denied.stderr)
+    );
+
+    let missing_confirmation = server.ctl(&["thread", "clear", "thread-agent"], None).await;
+    assert!(!missing_confirmation.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_confirmation.stderr).contains("--yes"),
+        "{}",
+        String::from_utf8_lossy(&missing_confirmation.stderr)
+    );
+
+    let clear = server
+        .ctl(&["thread", "clear", "thread-agent", "--yes"], None)
+        .await;
+    assert!(
+        clear.status.success(),
+        "thread clear failed: {}",
+        String::from_utf8_lossy(&clear.stderr)
+    );
+    assert!(String::from_utf8_lossy(&clear.stdout).contains("cleared 2 events"));
+    let empty = server.ctl(&["thread", "show", "thread-agent"], None).await;
+    assert!(empty.status.success());
+    let empty_stdout = String::from_utf8_lossy(&empty.stdout);
+    assert!(
+        empty_stdout.contains("thread-thread-agent"),
+        "{empty_stdout}"
+    );
+    assert!(!empty_stdout.contains("operator_input"), "{empty_stdout}");
+}

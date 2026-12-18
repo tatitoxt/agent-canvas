@@ -3632,6 +3632,31 @@ async fn observer_does_not_receive_private_bot_terminal_output() {
         "operator should receive the private terminal output"
     );
 
+    let (mut observer_fresh, _) = tokio_tungstenite::connect_async(d.ws_url(&observer_token))
+        .await
+        .unwrap();
+    let observer_snapshot = next_ctrl(&mut observer_fresh, wait).await.unwrap();
+    assert_eq!(observer_snapshot["type"], "snapshot");
+    assert!(
+        observer_snapshot["threads"]
+            .as_array()
+            .map(|threads| threads.is_empty())
+            .unwrap_or(true),
+        "observer snapshots must not carry conversation thread metadata: {observer_snapshot:?}"
+    );
+    let (mut owner_fresh, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let owner_snapshot = next_ctrl(&mut owner_fresh, wait).await.unwrap();
+    assert!(
+        owner_snapshot["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|thread| thread["agent_id"] == agent_id),
+        "operator snapshots should carry durable thread metadata: {owner_snapshot:?}"
+    );
+
     owner
         .send(Message::Text(
             json!({"cmd":"create_board","name":"private-output-marker"})
@@ -3848,6 +3873,36 @@ async fn observer_does_not_receive_private_bot_terminal_output() {
     assert!(
         observer_text.contains("Operator-only bot terminal"),
         "observer digest should explain the redaction: {observer_text}"
+    );
+
+    observer
+        .send(Message::Text(
+            json!({
+                "cmd":"thread_events_read",
+                "request_id":"observer-thread-read",
+                "agent_id":agent_id,
+                "after_seq":0,
+                "limit":10
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let thread_refused = collect_until(&mut observer, wait, |m| {
+        m["type"] == "thread_events" && m["request_id"] == "observer-thread-read"
+    })
+    .await;
+    let thread_refused = thread_refused
+        .iter()
+        .find(|m| m["type"] == "thread_events")
+        .expect("observer thread read should receive a correlated refusal");
+    assert!(
+        thread_refused["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("operator-only"),
+        "observer thread read must be operator-only: {thread_refused:?}"
     );
 
     observer
@@ -4526,6 +4581,45 @@ async fn repeated_coordinator_input_replays_receipt_without_rewriting() {
         .find(|m| m["type"] == "coordinator_input_result")
         .expect("replayed receipt");
     assert_eq!(second_receipt["status"], "written");
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "thread_events_read", "request_id": "thread-read-1",
+            "agent_id": agent_id, "after_seq": 0, "limit": 20
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let thread_response = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "thread_events" && m["request_id"] == "thread-read-1"
+    })
+    .await;
+    let thread_response = thread_response
+        .iter()
+        .find(|m| m["type"] == "thread_events")
+        .expect("thread events response");
+    assert_eq!(thread_response["error"], Value::Null);
+    let thread = &thread_response["data"]["thread"];
+    assert_eq!(thread["thread_id"], format!("thread-{agent_id}"));
+    assert_eq!(thread["agent_id"], agent_id);
+    assert_eq!(thread["canvas_id"], canvas_id);
+    let events = thread_response["data"]["events"]
+        .as_array()
+        .expect("thread events array");
+    assert_eq!(
+        events.len(),
+        2,
+        "replaying the same coordinator request must not duplicate thread events: {events:?}"
+    );
+    assert_eq!(events[0]["kind"], "operator_input");
+    assert_eq!(events[0]["author"], "operator");
+    assert_eq!(events[0]["body"], shell_line);
+    assert_eq!(events[0]["request_id"], "repeat-input");
+    assert_eq!(events[1]["kind"], "delivery_receipt");
+    assert_eq!(events[1]["metadata"]["status"], "written");
+    assert_eq!(events[1]["seq"], 2);
 
     let deadline = Instant::now() + Duration::from_secs(4);
     while !count_file.exists() && Instant::now() < deadline {

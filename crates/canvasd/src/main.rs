@@ -1454,6 +1454,21 @@ fn spawn_agent_inner(
             warn!(error = %e, "failed to persist provider session descriptor");
         }
     }
+    if let Err(error) = state.store.ensure_agent_thread(&id) {
+        warn!(error = %error, agent_id = %id, "failed to ensure durable conversation thread");
+    }
+    if let Some(text) = initial_input {
+        if let Err(error) = state.store.append_thread_event(
+            &id,
+            "system_input",
+            "canvas",
+            text,
+            None,
+            serde_json::json!({ "transport": "initial_input" }),
+        ) {
+            warn!(error = %error, agent_id = %id, "failed to record initial thread input");
+        }
+    }
     Ok((id, board, ready_tx))
 }
 
@@ -1783,6 +1798,11 @@ async fn handle_socket(
                     });
                 }
             }
+            if !matches!(principal, ClientPrincipal::Operator) {
+                if let ServerMsg::Snapshot { threads, .. } = &mut snapshot {
+                    threads.clear();
+                }
+            }
             if let ClientPrincipal::Agent(caller) = &principal {
                 if let ServerMsg::Snapshot { plan_tasks, .. } = &mut snapshot {
                     filter_plan_tasks_for_agent(&state.store, caller, plan_tasks);
@@ -2055,7 +2075,7 @@ async fn handle_socket(
                     // happen to choose the same request ID.
                     let direct = std::cell::RefCell::new(Vec::new());
                     handle_client_msg_scoped(&text, &state, &|msg| {
-                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::PlanTasks{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}|ServerMsg::DelegationRejected{..}|ServerMsg::DelegationAlreadyAccepted{..}|ServerMsg::DelegationDispatchUncertain{..}) {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::PlanTasks{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}|ServerMsg::ThreadEvents{..}|ServerMsg::ThreadCleared{..}|ServerMsg::DelegationRejected{..}|ServerMsg::DelegationAlreadyAccepted{..}|ServerMsg::DelegationDispatchUncertain{..}) {
                             if let Ok(json)=serde_json::to_string(&msg) {
                                 direct.borrow_mut().push(Message::Text(json.into()));
                             }
@@ -2482,6 +2502,22 @@ fn handle_client_msg_scoped(
         }
         return;
     }
+    if let ClientMsg::ThreadEventsRead {
+        request_id,
+        agent_id,
+        ..
+    } = &msg
+    {
+        if !matches!(principal, ClientPrincipal::Operator) {
+            send_control(ServerMsg::ThreadEvents {
+                request_id: request_id.clone(),
+                agent_id: agent_id.clone(),
+                data: None,
+                error: Some("durable conversation threads are operator-only".into()),
+            });
+            return;
+        }
+    }
     if scope == TokenScope::Observer {
         if let ClientMsg::Transcript { agent_id } = &msg {
             if agent_is_private(state, agent_id) {
@@ -2875,6 +2911,60 @@ fn handle_client_msg_scoped(
         }
         ClientMsg::Transcript { agent_id } => {
             handlers::agents::handle_transcript(state, send_control, agent_id)
+        }
+        ClientMsg::ThreadEventsRead {
+            request_id,
+            agent_id,
+            after_seq,
+            limit,
+            thread_id,
+        } => {
+            let response = match state.store.thread_events_scoped(
+                &agent_id,
+                thread_id.as_deref(),
+                after_seq,
+                limit.unwrap_or(200),
+            ) {
+                Ok(data) => ServerMsg::ThreadEvents {
+                    request_id,
+                    agent_id,
+                    data: Some(data),
+                    error: None,
+                },
+                Err(error) => ServerMsg::ThreadEvents {
+                    request_id,
+                    agent_id,
+                    data: None,
+                    error: Some(error.to_string()),
+                },
+            };
+            send_control(response);
+        }
+        ClientMsg::ThreadClear {
+            request_id,
+            agent_id,
+        } => {
+            let response = match state.store.clear_thread_events(&agent_id) {
+                Ok(Some(deleted)) => ServerMsg::ThreadCleared {
+                    request_id,
+                    agent_id,
+                    deleted,
+                    error: None,
+                },
+                Ok(None) => ServerMsg::ThreadCleared {
+                    request_id,
+                    agent_id,
+                    deleted: 0,
+                    error: Some("conversation thread not found".into()),
+                },
+                Err(error) => ServerMsg::ThreadCleared {
+                    request_id,
+                    agent_id,
+                    deleted: 0,
+                    error: Some(error.to_string()),
+                },
+            };
+            send_control(response);
         }
         ClientMsg::NoteUpsert {
             note_id,

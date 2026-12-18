@@ -569,6 +569,7 @@ pub fn snapshot_message(
                 status: record.status,
             })
             .collect(),
+        threads: store.threads_snapshot().unwrap_or_default(),
         delegations: store
             .delegations_snapshot()
             .unwrap_or_default()
@@ -707,6 +708,7 @@ fn snapshot_features() -> Vec<String> {
         "plan_task_dependency_edit".to_string(),
         "plan_task_dependency_cas".to_string(),
         "plan_task_visual_evidence".to_string(),
+        "agent_threads".to_string(),
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
         "git_ship_paths".to_string(),
@@ -852,8 +854,14 @@ fn snapshot_for(state: &ControlSocketState, identity: &ControlIdentity) -> Resul
         }
     }
     if let ControlIdentity::Agent(caller) = identity {
-        if let ServerMsg::Snapshot { plan_tasks, .. } = &mut snapshot {
+        if let ServerMsg::Snapshot {
+            plan_tasks,
+            threads,
+            ..
+        } = &mut snapshot
+        {
             filter_plan_tasks_for_agent(&orchestrator.store, caller, plan_tasks);
+            threads.clear();
         }
     }
     Ok(snapshot)
@@ -946,6 +954,7 @@ async fn handle_socket(
             control = control_rx.recv() => match control {
                 Ok(mut msg) => {
                     if !connector_result_visible(&identity, &msg)
+                        || !thread_result_visible(&identity, &msg)
                         || !plan_tasks_result_visible(&identity, &msg)
                     {
                         continue;
@@ -1469,6 +1478,13 @@ pub fn filter_plan_task_data_for_agent(
     if data.detail.is_none() {
         data.artifacts.clear();
     }
+}
+
+fn thread_result_visible(identity: &ControlIdentity, msg: &ServerMsg) -> bool {
+    !matches!(
+        msg,
+        ServerMsg::ThreadEvents { .. } | ServerMsg::ThreadCleared { .. }
+    ) || matches!(identity, ControlIdentity::Operator)
 }
 
 fn plan_tasks_result_visible(identity: &ControlIdentity, msg: &ServerMsg) -> bool {
@@ -2206,6 +2222,60 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             let id = agent_id.clone();
             report(orchestrator, transcript(orchestrator, agent_id), Some(id))
         }
+        ClientMsg::ThreadEventsRead {
+            request_id,
+            agent_id,
+            after_seq,
+            limit,
+            thread_id,
+        } => {
+            let response = match orchestrator.store.thread_events_scoped(
+                &agent_id,
+                thread_id.as_deref(),
+                after_seq,
+                limit.unwrap_or(200),
+            ) {
+                Ok(data) => ServerMsg::ThreadEvents {
+                    request_id,
+                    agent_id,
+                    data: Some(data),
+                    error: None,
+                },
+                Err(error) => ServerMsg::ThreadEvents {
+                    request_id,
+                    agent_id,
+                    data: None,
+                    error: Some(error.to_string()),
+                },
+            };
+            orchestrator.emit_control(response);
+        }
+        ClientMsg::ThreadClear {
+            request_id,
+            agent_id,
+        } => {
+            let response = match orchestrator.store.clear_thread_events(&agent_id) {
+                Ok(Some(deleted)) => ServerMsg::ThreadCleared {
+                    request_id,
+                    agent_id,
+                    deleted,
+                    error: None,
+                },
+                Ok(None) => ServerMsg::ThreadCleared {
+                    request_id,
+                    agent_id,
+                    deleted: 0,
+                    error: Some("conversation thread not found".into()),
+                },
+                Err(error) => ServerMsg::ThreadCleared {
+                    request_id,
+                    agent_id,
+                    deleted: 0,
+                    error: Some(error.to_string()),
+                },
+            };
+            orchestrator.emit_control(response);
+        }
         ClientMsg::DiffDetail { agent_id } => {
             let id = agent_id.clone();
             report(orchestrator, diff_detail(orchestrator, agent_id), Some(id))
@@ -2512,6 +2582,21 @@ mod tests {
                 .any(|feature| feature == "process_suspend"),
             cfg!(unix)
         );
+    }
+
+    #[test]
+    fn thread_results_are_visible_only_to_operators() {
+        let msg = ServerMsg::ThreadCleared {
+            request_id: "read".into(),
+            agent_id: "agent-1".into(),
+            deleted: 2,
+            error: None,
+        };
+        assert!(thread_result_visible(&ControlIdentity::Operator, &msg));
+        assert!(!thread_result_visible(
+            &ControlIdentity::Agent("agent-1".into()),
+            &msg
+        ));
     }
 
     #[test]
