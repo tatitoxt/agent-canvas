@@ -1,5 +1,5 @@
 import { uuidV4 } from "../lib/uuid";
-import type { BotAction, BotData } from "../store/bots";
+import type { Bot, BotAction, BotData } from "../store/bots";
 // Typed WebSocket client for canvasd.
 // Control frames: JSON text. PTY frames: binary [id_len][id][payload].
 
@@ -658,6 +658,7 @@ export class CanvasClient {
   private supportsGitShipPaths = false;
   private supportsForkOutput = false;
   private supportsPlanTaskLaunch = false;
+  private supportsBotAtomicLaunch = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultContentDigests = new Map<string, string>();
   private vaultPeeksInFlight = new Map<string, number>();
@@ -778,6 +779,7 @@ export class CanvasClient {
           this.supportsAgentThreadLive = msg.features?.includes("agent_thread_live") ?? false;
           this.supportsSlackConnectors = msg.features?.includes("connectors_slack_post") ?? false;
           this.supportsSlackGrantDelete = msg.features?.includes("connectors_slack_grant_delete") ?? false;
+          this.supportsBotAtomicLaunch = msg.features?.includes("bot_atomic_launch") ?? false;
         }
         if (msg.type === "vault_peeked" && msg.sha256) {
           this.rememberVaultContentDigest(msg.dir ?? "", msg.path, msg.sha256);
@@ -1223,9 +1225,10 @@ export class CanvasClient {
     });
   }
 
-  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string, planTaskId?: number): boolean {
+  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string, planTaskId?: number, botLaunch?: { bot: Bot; ticket?: string }): boolean {
     if (planTaskId != null && !this.supportsPlanTaskLaunch) return false;
-    return this.send({ cmd: "spawn_agent", base_ref: baseRef, name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null, bot_task_id: botTaskId ?? null, plan_task_id: planTaskId ?? null });
+    if (botLaunch && !this.supportsBotAtomicLaunch) return false;
+    return this.send({ cmd: "spawn_agent", base_ref: baseRef, name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null, bot_task_id: botTaskId ?? null, bot: botLaunch?.bot ?? null, bot_ticket: botLaunch?.ticket ?? null, plan_task_id: planTaskId ?? null });
   }
 
   resumeAgent(agentId: string) {

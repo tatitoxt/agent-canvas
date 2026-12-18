@@ -23,6 +23,10 @@ export function refreshBotReminders() {
   }).catch(()=>{ /* Retain last known queue during a transient disconnect. */ });
 }
 
+if (typeof window !== "undefined") {
+  window.addEventListener("cv-bot-runs-changed", refreshBotReminders);
+}
+
 export function useBotReminders(poll=false) {
   const scope = useBoard(s=>s.botAccess && s.connected && !s.snapshotPending && s.canvasId
     ? JSON.stringify([s.canvasId,s.activeBoard]) : "");

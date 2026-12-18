@@ -1463,6 +1463,91 @@ async fn agent_spawn_cannot_claim_a_bot_reservation() {
 }
 
 #[tokio::test]
+async fn operator_atomic_bot_launch_reserves_and_links_without_a_prior_rpc() {
+    use canvasd::store::bots::{Bot, BotAction};
+    use futures_util::SinkExt;
+
+    let server = ControlServer::start().await;
+    let bot = Bot {
+        skin: None,
+        id: "7944d995-c21c-4291-9e42-56d102880301".into(),
+        name: "Native Atomic Scout".into(),
+        workspace: "".into(),
+        cli: "claude".into(),
+        instructions: "inspect the repository".into(),
+        memory: "".into(),
+        paused: false,
+        minutes: 0,
+        avatar: "".into(),
+        memory_off: false,
+    };
+    server
+        .orchestrator
+        .store
+        .bot_action("main", BotAction::Save { bot: bot.clone() })
+        .unwrap();
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws?token={}",
+        server.port, server.token
+    ))
+    .await
+    .unwrap();
+    let _snapshot = wait_for(&mut ws, |v| v["type"] == "snapshot").await;
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        serde_json::json!({
+            "cmd":"spawn_agent",
+            "name":"Task native-atomic-scout",
+            "command":"bash",
+            "cwd":".",
+            "workspace_id":null,
+            "permission":"supervised",
+            "board_id":"main",
+            "account_id":null,
+            "initial_input":null,
+            "bot_task_id":"panel-task-native-atomic",
+            "bot":bot,
+            "bot_ticket":null
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let child = loop {
+        if let Some(row) = server
+            .orchestrator
+            .store
+            .agents_snapshot()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.1 == "Task native-atomic-scout")
+        {
+            break row.0;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "atomic bot spawn row never appeared"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(server.orchestrator.store.bot_run_has_agent(&child).unwrap());
+    let data = server
+        .orchestrator
+        .store
+        .bot_action("main", BotAction::List)
+        .unwrap();
+    let run = data
+        .runs
+        .iter()
+        .find(|run| run.task_id == "panel-task-native-atomic")
+        .expect("atomic launch should create exactly one execution row");
+    assert_eq!(run.state, "started");
+    assert_eq!(run.agent_id.as_deref(), Some(child.as_str()));
+}
+
+#[tokio::test]
 async fn replaced_agent_token_cannot_keep_using_an_open_socket() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};

@@ -428,6 +428,8 @@ async fn spawn_agent(
     initial_input: Option<String>,
     base_ref: Option<String>,
     bot_task_id: Option<String>,
+    bot: Option<canvasd::store::bots::Bot>,
+    bot_ticket: Option<String>,
     plan_task_id: Option<i64>,
 ) -> Result<String, String> {
     let orchestrator = state.orchestrator.clone();
@@ -444,6 +446,8 @@ async fn spawn_agent(
             initial_input,
             plan_task_id,
             bot_task_id,
+            bot,
+            bot_ticket,
             chain_override: None,
             bot_reservation_trusted: true,
         })

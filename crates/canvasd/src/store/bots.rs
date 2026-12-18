@@ -191,14 +191,22 @@ impl Store {
                 "Invalid task"
             );
             released = tx.execute(
-                "UPDATE bot_runs SET state='spawn_failed', finished_at=datetime('now'),
-                    error='launch failed before agent start'
+                "UPDATE bot_runs SET state=CASE
+                        WHEN state IN ('reserved','interrupted') THEN 'spawn_failed'
+                        ELSE state
+                     END,
+                     finished_at=COALESCE(finished_at,datetime('now')),
+                     error=COALESCE(error,'launch failed before agent start'),
+                     reconciled_at=datetime('now')
                  WHERE board_id=?1 AND bot_id=?2 AND task_id=?3 AND run=?4 AND agent_id IS NULL
-                   AND state IN ('reserved','interrupted')",
+                   AND state IN ('reserved','interrupted','spawn_failed')
+                   AND reconciled_at IS NULL",
                 (board, bot_id, task_id, run),
             )? == 1;
-            // A send that never reached the daemon can safely make its consumed
-            // reminder due again. Uncertain launches omit the ticket instead.
+            // A send that never reached the daemon — or an atomic launch the
+            // daemon already proved never started — can safely make its
+            // consumed reminder due again. The durable reconciled_at marker
+            // keeps that restoration idempotent without erasing spawn_failed.
             if released {
                 if let Some(ticket) = ticket {
                     ensure!(
@@ -1077,6 +1085,79 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn terminal_prelaunch_failure_reconciles_once_without_erasing_state() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "codex".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 30,
+            skin: None,
+            avatar: String::new(),
+            memory_off: false,
+        };
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE bot_reminders SET due='2001-01-01 00:00:00'", [])
+            .unwrap();
+        let ticket = db.bot_action("main", BotAction::Due).unwrap().reminders[0]
+            .ticket
+            .clone();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE bot_reminders SET due='2001-01-01 00:00:00'", [])
+            .unwrap();
+        db.bot_action(
+            "main",
+            BotAction::Reserve {
+                bot: bot.clone(),
+                ticket: Some(ticket.clone()),
+                task_id: "panel-task-atomic-failure".into(),
+                run: "Task atomic failure".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            db.bot_run_spawn_failed(
+                Some("main"),
+                "panel-task-atomic-failure",
+                "Task atomic failure",
+                "workspace is unavailable",
+            )
+            .unwrap(),
+            1
+        );
+        let release = || BotAction::Release {
+            bot_id: bot.id.clone(),
+            ticket: Some(ticket.clone()),
+            task_id: "panel-task-atomic-failure".into(),
+            run: "Task atomic failure".into(),
+        };
+        let first = db.bot_action("main", release()).unwrap();
+        assert!(first.released);
+        assert!(first.reminder_restored);
+        let second = db.bot_action("main", release()).unwrap();
+        assert!(!second.released);
+        assert!(!second.reminder_restored);
+        let run = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .remove(0);
+        assert_eq!(run.state, "spawn_failed");
+        assert_eq!(run.error.as_deref(), Some("workspace is unavailable"));
     }
 
     #[test]

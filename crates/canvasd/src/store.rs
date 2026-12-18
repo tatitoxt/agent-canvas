@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 32;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 33;
 const PENDING_RESTORE: &str = "restore-pending.db";
 
 /// Maximum durable image evidence payload. SQLite length is checked before
@@ -784,6 +784,7 @@ impl Store {
                     started_at TEXT,
                     finished_at TEXT,
                     error TEXT,
+                    reconciled_at TEXT,
                     thread_id TEXT,
                     PRIMARY KEY(board_id,execution_id)
                 );
@@ -1025,6 +1026,7 @@ impl Store {
                         started_at TEXT,
                         finished_at TEXT,
                         error TEXT,
+                        reconciled_at TEXT,
                         thread_id TEXT,
                         PRIMARY KEY(board_id,execution_id)
                     );
@@ -1044,6 +1046,18 @@ impl Store {
                     ALTER TABLE bot_runs_v32 RENAME TO bot_runs;
                     ",
                 )?;
+            }
+            // v32 → v33: releasing an unlaunched execution is itself durable.
+            // Atomic launches can already be terminal spawn_failed when the
+            // client reconciles them; this marker makes that reconciliation
+            // idempotent without rewriting the transport failure state.
+            let has_bot_run_reconciled_at: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='reconciled_at')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_bot_run_reconciled_at {
+                migration.execute("ALTER TABLE bot_runs ADD COLUMN reconciled_at TEXT", [])?;
             }
             migration.execute_batch(
                 "CREATE UNIQUE INDEX IF NOT EXISTS bot_runs_active_task_unique
@@ -1782,16 +1796,29 @@ impl Store {
             );
         }
         if schema_version >= 32 {
-            let bot_run_columns_valid: bool = conn.query_row(
-                "SELECT COUNT(*) = 15 AND SUM(
-                    (name IN ('execution_id','board_id') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk > 0) OR
-                    (name IN ('bot_id','task_id','run','created','origin','dedupe_key','state') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk = 0) OR
-                    (name IN ('agent_id','profile','started_at','finished_at','error','thread_id') AND upper(type) = 'TEXT' AND [notnull] = 0 AND pk = 0)
-                 ) = 15
-                 FROM pragma_table_info('bot_runs')",
-                [],
-                |row| row.get(0),
-            )?;
+            let bot_run_columns_valid: bool = if schema_version == 32 {
+                conn.query_row(
+                    "SELECT COUNT(*) = 15 AND SUM(
+                        (name IN ('execution_id','board_id') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk > 0) OR
+                        (name IN ('bot_id','task_id','run','created','origin','dedupe_key','state') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk = 0) OR
+                        (name IN ('agent_id','profile','started_at','finished_at','error','thread_id') AND upper(type) = 'TEXT' AND [notnull] = 0 AND pk = 0)
+                     ) = 15
+                     FROM pragma_table_info('bot_runs')",
+                    [],
+                    |row| row.get(0),
+                )?
+            } else {
+                conn.query_row(
+                    "SELECT COUNT(*) = 16 AND SUM(
+                        (name IN ('execution_id','board_id') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk > 0) OR
+                        (name IN ('bot_id','task_id','run','created','origin','dedupe_key','state') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk = 0) OR
+                        (name IN ('agent_id','profile','started_at','finished_at','error','reconciled_at','thread_id') AND upper(type) = 'TEXT' AND [notnull] = 0 AND pk = 0)
+                     ) = 16
+                     FROM pragma_table_info('bot_runs')",
+                    [],
+                    |row| row.get(0),
+                )?
+            };
             let bot_run_indexes_valid: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'bot_runs_active_task_unique')
                    AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'bot_runs_active_run_unique')",
@@ -4386,6 +4413,38 @@ mod database_restore_tests {
         assert!(error
             .to_string()
             .contains("invalid coordinator input receipt columns"));
+    }
+
+    #[test]
+    fn v32_bot_run_snapshots_gain_the_release_reconciliation_marker() {
+        let root = tempfile::tempdir().unwrap();
+        let original = Store::open(root.path()).unwrap();
+        let snapshot = root.path().join("v32-bot-runs.db");
+        original.backup_database(&snapshot).unwrap();
+        let conn = rusqlite::Connection::open(&snapshot).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE bot_runs DROP COLUMN reconciled_at;
+             PRAGMA user_version = 32;",
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            original
+                .inspect_database_snapshot(&snapshot)
+                .unwrap()
+                .schema_version,
+            32
+        );
+
+        let destination = tempfile::tempdir().unwrap();
+        Store::restore_database_snapshot(destination.path(), &snapshot).unwrap();
+        let upgraded = Store::open(destination.path()).unwrap();
+        let has_marker: bool = upgraded.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='reconciled_at')",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert!(has_marker);
     }
 
     #[test]

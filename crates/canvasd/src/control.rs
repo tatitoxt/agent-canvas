@@ -722,6 +722,7 @@ fn snapshot_features() -> Vec<String> {
         "git_ship_paths".to_string(),
         "git_status_details".to_string(),
         "fork_output".to_string(),
+        "bot_atomic_launch".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());
@@ -1859,6 +1860,8 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             account_id,
             initial_input,
             bot_task_id,
+            bot,
+            bot_ticket,
             plan_task_id,
         } => {
             let mut params = SpawnParams {
@@ -1873,6 +1876,8 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 initial_input,
                 plan_task_id,
                 bot_task_id,
+                bot,
+                bot_ticket,
                 chain_override: None,
                 bot_reservation_trusted: matches!(identity, ControlIdentity::Operator),
             };
@@ -1891,7 +1896,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 };
                 let parent_board = parent.7.as_deref().unwrap_or("main");
                 let mut rejection = None;
-                if params.plan_task_id.is_some() {
+                if params.bot.is_some() {
+                    rejection = Some("bot launches require operator identity".to_string());
+                } else if params.plan_task_id.is_some() {
                     rejection = Some("plan task launches require operator identity".to_string());
                 } else if params.base_ref.is_some() {
                     rejection = Some("spawn base refs require operator identity".to_string());
@@ -1922,6 +1929,8 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 // a child knows a reservation id it must not claim that bot's
                 // identity or connector grants through its own spawn.
                 params.bot_task_id = None;
+                params.bot = None;
+                params.bot_ticket = None;
                 let requested = protocol::normalize_permission(params.permission.as_deref());
                 params.permission =
                     Some(protocol::clamp_to_parent(requested, Some(parent.6.as_str())).to_string());

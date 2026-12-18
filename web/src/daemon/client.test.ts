@@ -979,6 +979,22 @@ describe("CanvasClient plan task launch capability", () => {
     expect(client.spawnAgent("plan-7", "claude", ".", undefined, "supervised", "main", undefined, undefined, undefined, undefined, 7)).toBe(true);
     expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({ cmd: "spawn_agent", plan_task_id: 7 });
   });
+
+  it("does not send an atomic bot launch to an older daemon", () => {
+    const { client, socket } = setup([]);
+    const bot = { id: "bot-1", name: "Scout", workspace: "", cli: "claude", instructions: "Review", memory: "" };
+    expect(client.spawnAgent("Task scout", "claude", ".", undefined, "supervised", "main", undefined, undefined, undefined, "panel-task-1", undefined, { bot })).toBe(false);
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+
+  it("sends bot profile and ticket inside an atomic launch when supported", () => {
+    const { client, socket } = setup(["bot_atomic_launch"]);
+    const bot = { id: "bot-1", name: "Scout", workspace: "", cli: "claude", instructions: "Review", memory: "" };
+    expect(client.spawnAgent("Task scout", "claude", ".", undefined, "supervised", "main", undefined, undefined, undefined, "panel-task-1", undefined, { bot, ticket: "ticket-1" })).toBe(true);
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({
+      cmd: "spawn_agent", bot_task_id: "panel-task-1", bot, bot_ticket: "ticket-1",
+    });
+  });
 });
 
 describe("CanvasClient durable conversation threads", () => {

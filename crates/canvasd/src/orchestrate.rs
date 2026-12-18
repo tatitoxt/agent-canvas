@@ -103,6 +103,12 @@ pub struct SpawnParams {
     /// Local bot task reservation this spawn belongs to. Additive correlation
     /// metadata; missing values keep the legacy name/profile matching path.
     pub bot_task_id: Option<String>,
+    /// Operator-trusted bot profile for atomic reservation+launch. When set,
+    /// the orchestrator owns the reservation immediately before launch setup,
+    /// so a disappearing client cannot leave an unlaunched reservation behind.
+    pub bot: Option<crate::store::bots::Bot>,
+    /// Consumed reminder ticket belonging to the atomic bot launch.
+    pub bot_ticket: Option<String>,
     /// Explicit CLI fallback chain. Respawn/fork-style exact relaunches pass
     /// the launch command here so a missing CLI does not silently turn into a
     /// different agent implementation.
@@ -1505,7 +1511,29 @@ impl Orchestrator {
 
     /// Normal node spawn: low-level spawn + optional Plan-DAG assignment +
     /// quick-request injection + Spawned event.
-    pub fn spawn_node(&self, params: SpawnParams) -> Result<String, String> {
+    pub fn spawn_node(&self, mut params: SpawnParams) -> Result<String, String> {
+        if params.bot.is_some() && (!params.bot_reservation_trusted || params.bot_task_id.is_none())
+        {
+            return Err("bot launches require operator identity and a bot task".into());
+        }
+        if let Some(bot) = params.bot.take() {
+            let board = params.board_id.as_deref().unwrap_or("main").to_string();
+            let task_id = params.bot_task_id.clone().expect("validated bot task id");
+            // Reservation errors happen before this launch has a durable row;
+            // return them directly so a duplicate active execution is never
+            // misclassified as this launch's spawn failure.
+            self.store
+                .bot_action(
+                    &board,
+                    crate::store::bots::BotAction::Reserve {
+                        bot,
+                        ticket: params.bot_ticket.take(),
+                        task_id,
+                        run: params.name.clone(),
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+        }
         let failure = params
             .bot_reservation_trusted
             .then(|| {
@@ -2661,6 +2689,8 @@ mod resume_tests {
                 initial_input: None,
                 plan_task_id: None,
                 bot_task_id: None,
+                bot: None,
+                bot_ticket: None,
                 chain_override: None,
                 bot_reservation_trusted: true,
             })
