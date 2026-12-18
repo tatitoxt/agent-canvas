@@ -566,7 +566,7 @@ mod tests {
 
     fn chunk(text: &str, message_id: Option<&str>) -> ContentChunk {
         let mut chunk = ContentChunk::new(text.into());
-        chunk.message_id = message_id.map(|id| MessageId::new(id));
+        chunk.message_id = message_id.map(MessageId::new);
         chunk
     }
 

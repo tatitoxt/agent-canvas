@@ -844,9 +844,8 @@ for line in sys.stdin:
             .send_prompt("agent-1", "hello", Some("req-turn".to_string()))
             .unwrap();
         let completed = loop {
-            match next_event(&rx) {
-                event @ AcpConversationEvent::TurnCompleted { .. } => break event,
-                _ => {}
+            if let event @ AcpConversationEvent::TurnCompleted { .. } = next_event(&rx) {
+                break event;
             }
         };
         let AcpConversationEvent::TurnCompleted {
@@ -880,12 +879,9 @@ for line in sys.stdin:
         let (service, rx) = acp_conversation_service().unwrap();
         service.start_session(start(dir.path(), agent)).unwrap();
         loop {
-            match next_event(&rx) {
-                AcpConversationEvent::SessionStarted { session_id, .. } => {
-                    assert_eq!(session_id, "cancel-conversation");
-                    break;
-                }
-                _ => {}
+            if let AcpConversationEvent::SessionStarted { session_id, .. } = next_event(&rx) {
+                assert_eq!(session_id, "cancel-conversation");
+                break;
             }
         }
 
