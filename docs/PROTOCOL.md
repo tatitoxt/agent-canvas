@@ -190,6 +190,32 @@ Unknown or future adapter versions downgrade to `none`. Until a provider
 exposes stable structured events, terminal scrollback remains output transport
 and is never promoted into a model-reply event.
 
+### ACP v1 probe
+
+`canvasctl acp probe` is the first stable-v1 Agent Client Protocol adapter
+surface. It launches an ACP agent over newline-delimited JSON-RPC stdio and
+uses the official Rust ACP SDK for the wire protocol. The probe initializes
+protocol version 1, creates or restores a session, sends one text prompt when
+requested, records structured `session/update` payloads, and answers permission
+requests by option `kind` rather than position. The command prints one JSON
+report containing normalized capabilities, session id, updates, permission
+decisions, stop reason, and a bounded stderr tail. Agent process lifecycle
+(including wrapper-process cleanup) is owned by the SDK; `--cwd` is the ACP
+session working directory sent on the wire, not a shell command resolver.
+
+The probe is deliberately conservative: Canvas advertises no client filesystem
+or terminal methods, `allow-once` never escalates to an `allow_always` option,
+and `load`/`resume` are attempted only when initialization advertises the
+matching capability. Example:
+
+```sh
+canvasctl acp probe --cmd "gemini --acp" --cwd . --prompt "Summarize this repo"
+```
+
+This is an adapter/probe contract, not yet a replacement for the PTY runtime.
+Until the runtime integration lands, board agents still use terminal transport
+and ACP output is not written into durable threads as model replies.
+
 ### Kanban notes, vault, memory, artifacts
 
 | cmd               | Fields                                             | Effect |

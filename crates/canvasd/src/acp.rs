@@ -1,0 +1,629 @@
+//! Minimal Agent Client Protocol v1 client probe.
+//!
+//! The wire protocol is handled by the official ACP Rust SDK. Canvas keeps
+//! only probe policy here: conservative client capabilities, permission
+//! selection by option kind, report capture, session cwd validation, and
+//! timeout. This is not a replacement PTY runtime yet; it proves the adapter
+//! contract without pretending terminal output is structured model output.
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, ContentBlock, Implementation, InitializeRequest, LoadSessionRequest,
+    NewSessionRequest, PermissionOption, PermissionOptionId, PermissionOptionKind, PromptRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    ResumeSessionRequest, SelectedPermissionOutcome, SessionId, SessionNotification, TextContent,
+};
+use agent_client_protocol::{
+    AcpAgent, Client, Error as AcpError, ErrorCode as AcpErrorCode, LineDirection,
+};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpRestoreMode {
+    New,
+    Load,
+    Resume,
+}
+
+impl AcpRestoreMode {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "new" => Ok(Self::New),
+            "load" => Ok(Self::Load),
+            "resume" => Ok(Self::Resume),
+            _ => bail!("restore must be new, load, or resume"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Load => "load",
+            Self::Resume => "resume",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpPermissionPolicy {
+    Reject,
+    AllowOnce,
+    AllowAlways,
+}
+
+impl AcpPermissionPolicy {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "reject" => Ok(Self::Reject),
+            "allow-once" => Ok(Self::AllowOnce),
+            "allow-always" => Ok(Self::AllowAlways),
+            _ => bail!("permission must be reject, allow-once, or allow-always"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AcpProbeOptions {
+    pub command: String,
+    pub cwd: PathBuf,
+    pub prompt: Option<String>,
+    pub restore: AcpRestoreMode,
+    pub session_id: Option<String>,
+    pub permission: AcpPermissionPolicy,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct AcpProbeReport {
+    pub protocol_version: u64,
+    pub agent_capabilities: Value,
+    pub agent_info: Option<Value>,
+    pub restore: String,
+    pub session_id: String,
+    pub updates: Vec<Value>,
+    pub permission_requests: Vec<Value>,
+    pub stop_reason: Option<String>,
+    pub stderr_tail: String,
+}
+
+#[derive(Default)]
+struct ProbeCapture {
+    updates: Vec<Value>,
+    permission_requests: Vec<Value>,
+}
+
+struct ProbeExchange {
+    protocol_version: u64,
+    capabilities: Value,
+    agent_info: Option<Value>,
+    restore: String,
+    session_id: String,
+    stop_reason: Option<String>,
+}
+
+fn acp_agent(command: &str) -> Result<AcpAgent> {
+    AcpAgent::from_str(command).map_err(|error| anyhow::anyhow!("invalid agent command: {error}"))
+}
+
+fn acp_internal(message: impl Into<String>) -> AcpError {
+    AcpError::new(AcpErrorCode::INTERNAL_ERROR, message)
+}
+
+fn acp_json(value: &impl serde::Serialize) -> std::result::Result<Value, AcpError> {
+    serde_json::to_value(value)
+        .map_err(|error| acp_internal(format!("cannot serialize ACP value: {error}")))
+}
+
+fn permission_choice(
+    options: &[PermissionOption],
+    policy: AcpPermissionPolicy,
+) -> Option<(PermissionOptionKind, PermissionOptionId)> {
+    let wanted: &[PermissionOptionKind] = match policy {
+        AcpPermissionPolicy::Reject => &[
+            PermissionOptionKind::RejectOnce,
+            PermissionOptionKind::RejectAlways,
+        ],
+        // Never widen a one-time grant into an always grant. If the exact
+        // allow shape is absent, fall back to denial rather than escalating.
+        AcpPermissionPolicy::AllowOnce => &[
+            PermissionOptionKind::AllowOnce,
+            PermissionOptionKind::RejectOnce,
+            PermissionOptionKind::RejectAlways,
+        ],
+        AcpPermissionPolicy::AllowAlways => &[
+            PermissionOptionKind::AllowAlways,
+            PermissionOptionKind::AllowOnce,
+            PermissionOptionKind::RejectOnce,
+            PermissionOptionKind::RejectAlways,
+        ],
+    };
+    wanted.iter().find_map(|kind| {
+        options
+            .iter()
+            .find(|option| option.kind == *kind)
+            .map(|option| (*kind, option.option_id.clone()))
+    })
+}
+
+fn permission_kind_name(kind: PermissionOptionKind) -> &'static str {
+    match kind {
+        PermissionOptionKind::AllowOnce => "allow_once",
+        PermissionOptionKind::AllowAlways => "allow_always",
+        PermissionOptionKind::RejectOnce => "reject_once",
+        PermissionOptionKind::RejectAlways => "reject_always",
+        _ => "unknown",
+    }
+}
+
+fn push_stderr_tail(buffer: &mut Vec<u8>, chunk: &[u8]) {
+    const MAX_STDERR_BYTES: usize = 8 * 1024;
+    buffer.extend_from_slice(chunk);
+    if buffer.len() > MAX_STDERR_BYTES {
+        let excess = buffer.len() - MAX_STDERR_BYTES;
+        buffer.drain(..excess);
+    }
+}
+
+async fn probe_exchange(
+    agent: AcpAgent,
+    options: &AcpProbeOptions,
+    cwd: &Path,
+    stderr_buffer: Arc<Mutex<Vec<u8>>>,
+) -> Result<(ProbeExchange, Arc<Mutex<ProbeCapture>>)> {
+    let capture = Arc::new(Mutex::new(ProbeCapture::default()));
+    let notification_capture = Arc::clone(&capture);
+    let permission_capture = Arc::clone(&capture);
+    let permission_policy = options.permission;
+    let agent = agent.with_debug(move |line, direction| {
+        if direction == LineDirection::Stderr {
+            if let Ok(mut buffer) = stderr_buffer.lock() {
+                push_stderr_tail(&mut buffer, line.as_bytes());
+                push_stderr_tail(&mut buffer, b"\n");
+            }
+        }
+    });
+    let restore = options.restore;
+    let requested_session_id = options.session_id.clone();
+    let prompt = options.prompt.clone();
+    let cwd = cwd.to_path_buf();
+
+    let exchange = Client
+        .v1()
+        .on_receive_notification(
+            async move |notification: SessionNotification, _connection| {
+                let update = acp_json(&notification.update)?;
+                if let Ok(mut capture) = notification_capture.lock() {
+                    capture.updates.push(update);
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |request: RequestPermissionRequest, responder, connection| {
+                let session_id = request.session_id.clone();
+                let tool_call = acp_json(&request.tool_call)?;
+                let request_options = acp_json(&request.options)?;
+                let selected = permission_choice(&request.options, permission_policy);
+                let (outcome, decision) = if let Some((kind, option_id)) = selected {
+                    (
+                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                            option_id.clone(),
+                        )),
+                        format!("selected:{}:{}", permission_kind_name(kind), option_id.0),
+                    )
+                } else {
+                    connection.send_notification(CancelNotification::new(session_id.clone()))?;
+                    (RequestPermissionOutcome::Cancelled, "cancelled".to_string())
+                };
+                if let Ok(mut capture) = permission_capture.lock() {
+                    capture.permission_requests.push(json!({
+                        "sessionId": session_id.0,
+                        "toolCall": tool_call,
+                        "options": request_options,
+                        "decision": decision,
+                    }));
+                }
+                responder.respond(RequestPermissionResponse::new(outcome))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_with(agent, async move |connection| {
+            let result = async {
+                let initialize = connection
+                    .send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(
+                        Implementation::new("agent-canvas-acp-probe", env!("CARGO_PKG_VERSION")),
+                    ))
+                    .block_task()
+                    .await?;
+                if initialize.protocol_version != ProtocolVersion::V1 {
+                    return Err(acp_internal(format!(
+                        "ACP agent negotiated unsupported protocol {}",
+                        initialize.protocol_version
+                    )));
+                }
+
+                let session_id = match restore {
+                    AcpRestoreMode::New => {
+                        connection
+                            .send_request(NewSessionRequest::new(cwd.clone()))
+                            .block_task()
+                            .await?
+                            .session_id
+                    }
+                    AcpRestoreMode::Load => {
+                        if !initialize.agent_capabilities.load_session {
+                            return Err(acp_internal("ACP agent does not advertise loadSession"));
+                        }
+                        let session_id = requested_session_id
+                            .as_deref()
+                            .map(SessionId::new)
+                            .ok_or_else(|| acp_internal("restore=load requires --session-id"))?;
+                        connection
+                            .send_request(LoadSessionRequest::new(session_id.clone(), cwd.clone()))
+                            .block_task()
+                            .await?;
+                        session_id
+                    }
+                    AcpRestoreMode::Resume => {
+                        if initialize
+                            .agent_capabilities
+                            .session_capabilities
+                            .resume
+                            .is_none()
+                        {
+                            return Err(acp_internal(
+                                "ACP agent does not advertise sessionCapabilities.resume",
+                            ));
+                        }
+                        let session_id = requested_session_id
+                            .as_deref()
+                            .map(SessionId::new)
+                            .ok_or_else(|| acp_internal("restore=resume requires --session-id"))?;
+                        connection
+                            .send_request(ResumeSessionRequest::new(
+                                session_id.clone(),
+                                cwd.clone(),
+                            ))
+                            .block_task()
+                            .await?;
+                        session_id
+                    }
+                };
+
+                let mut stop_reason = None;
+                if let Some(prompt) = prompt {
+                    let response = connection
+                        .send_request(PromptRequest::new(
+                            session_id.clone(),
+                            vec![ContentBlock::Text(TextContent::new(prompt))],
+                        ))
+                        .block_task()
+                        .await?;
+                    stop_reason = serde_json::to_value(response.stop_reason)
+                        .ok()
+                        .and_then(|value| value.as_str().map(str::to_string));
+                }
+
+                Ok(ProbeExchange {
+                    protocol_version: u64::from(initialize.protocol_version.as_u16()),
+                    capabilities: acp_json(&initialize.agent_capabilities)?,
+                    agent_info: initialize.agent_info.as_ref().map(acp_json).transpose()?,
+                    restore: restore.as_str().to_string(),
+                    session_id: session_id.0.to_string(),
+                    stop_reason,
+                })
+            }
+            .await;
+            if result.is_err() {
+                // Agents often print their useful diagnostic immediately beside
+                // the final error response. Give the concurrent stderr reader a
+                // short chance to observe it before shutdown can drop that pipe.
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            result
+        })
+        .await
+        .context("ACP exchange failed")?;
+
+    Ok((exchange, capture))
+}
+
+async fn probe_inner(options: &AcpProbeOptions) -> Result<AcpProbeReport> {
+    let agent = acp_agent(&options.command)?;
+    let cwd = if options.cwd.is_absolute() {
+        options.cwd.clone()
+    } else {
+        std::env::current_dir()?.join(&options.cwd)
+    };
+    let cwd = std::fs::canonicalize(cwd).context("cannot resolve ACP working directory")?;
+    ensure!(cwd.is_dir(), "ACP cwd {} is not a directory", cwd.display());
+    let stderr_buffer = Arc::new(Mutex::new(Vec::new()));
+
+    // AcpAgent owns process lifecycle. Normal completion closes stdin and
+    // waits briefly before escalating; cancellation/timeout drops the active
+    // connection, which kills the process group on Unix. ACP session cwd is
+    // the project directory on the wire, while command resolution remains the
+    // operator's normal process PATH/cwd semantics.
+    let exchange = match tokio::time::timeout(
+        options.timeout,
+        probe_exchange(agent, options, &cwd, Arc::clone(&stderr_buffer)),
+    )
+    .await
+    {
+        Ok(exchange) => exchange,
+        Err(_) => Err(anyhow::anyhow!("timed out probing ACP agent")),
+    };
+
+    let stderr_tail = stderr_buffer
+        .lock()
+        .map(|buffer| String::from_utf8_lossy(&buffer).to_string())
+        .unwrap_or_default();
+
+    let (exchange, capture) = match exchange {
+        Ok(exchange) => exchange,
+        Err(error) => {
+            if stderr_tail.is_empty() {
+                return Err(error);
+            }
+            return Err(error.context(format!("ACP agent stderr tail: {stderr_tail}")));
+        }
+    };
+    let capture = capture
+        .lock()
+        .map_err(|_| anyhow::anyhow!("ACP capture poisoned"))?;
+
+    Ok(AcpProbeReport {
+        protocol_version: exchange.protocol_version,
+        agent_capabilities: exchange.capabilities,
+        agent_info: exchange.agent_info,
+        restore: exchange.restore,
+        session_id: exchange.session_id,
+        updates: capture.updates.clone(),
+        permission_requests: capture.permission_requests.clone(),
+        stop_reason: exchange.stop_reason,
+        stderr_tail,
+    })
+}
+
+pub async fn probe_acp_agent(options: &AcpProbeOptions) -> Result<AcpProbeReport> {
+    probe_inner(options).await
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn fake_agent(dir: &Path) -> PathBuf {
+        let path = dir.join("fake-acp.py");
+        std::fs::write(
+            &path,
+            r#"#!/usr/bin/env python3
+import json, sys
+
+pending_prompt = None
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except Exception:
+        continue
+    method = msg.get("method")
+    def send(value):
+        sys.stdout.write(json.dumps(value) + "\n")
+        sys.stdout.flush()
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{
+            "protocolVersion":1,
+            "agentCapabilities":{
+                "loadSession": True,
+                "sessionCapabilities": {"resume": {}}
+            },
+            "agentInfo": {"name":"fake-acp","version":"1"}
+        }})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"fake-session"}})
+    elif method in ("session/load", "session/resume"):
+        send({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId": msg["params"]["sessionId"],
+            "update": {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"restored "}}
+        }})
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{}})
+    elif method == "session/prompt":
+        pending_prompt = msg["id"]
+        send({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId": msg["params"]["sessionId"],
+            "update": {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"structured "}}
+        }})
+        send({"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{
+            "sessionId": msg["params"]["sessionId"],
+            "toolCall": {"toolCallId":"tool-1","title":"Run fixture command"},
+            "options": [
+                {"optionId":"allow","name":"Allow once","kind":"allow_once"},
+                {"optionId":"deny","name":"Reject once","kind":"reject_once"}
+            ]
+        }})
+    elif method is None and msg.get("id") == "perm-1" and pending_prompt is not None:
+        outcome = msg.get("result", {}).get("outcome", {})
+        if outcome.get("outcome") != "selected" or outcome.get("optionId") != "allow":
+            send({"jsonrpc":"2.0","id":pending_prompt,"error":{"code":-32000,"message":"bad permission outcome"}})
+            pending_prompt = None
+            continue
+        send({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":"fake-session",
+            "update": {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"output"}}
+        }})
+        send({"jsonrpc":"2.0","id":pending_prompt,"result":{"stopReason":"end_turn"}})
+        pending_prompt = None
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn cancel_only_agent(dir: &Path) -> PathBuf {
+        let path = dir.join("cancel-only-acp.py");
+        std::fs::write(
+            &path,
+            r#"#!/usr/bin/env python3
+import json, sys
+
+pending_prompt = None
+cancel_seen = False
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    def send(value):
+        sys.stdout.write(json.dumps(value) + "\n")
+        sys.stdout.flush()
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1,"agentCapabilities":{}}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"cancel-session"}})
+    elif method == "session/prompt":
+        pending_prompt = msg["id"]
+        send({"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{
+            "sessionId": msg["params"]["sessionId"],
+            "toolCall": {"toolCallId":"tool-1","title":"Run fixture command"},
+            "options": [{"optionId":"always","name":"Allow always","kind":"allow_always"}]
+        }})
+    elif method == "session/cancel":
+        cancel_seen = True
+    elif method is None and msg.get("id") == "perm-1" and pending_prompt is not None:
+        outcome = msg.get("result", {}).get("outcome", {})
+        if not cancel_seen or outcome.get("outcome") != "cancelled":
+            send({"jsonrpc":"2.0","id":pending_prompt,"error":{"code":-32000,"message":"permission was not cancelled"}})
+        else:
+            send({"jsonrpc":"2.0","id":pending_prompt,"result":{"stopReason":"cancelled"}})
+        pending_prompt = None
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn options(command: String, dir: &Path) -> AcpProbeOptions {
+        AcpProbeOptions {
+            command,
+            cwd: dir.to_path_buf(),
+            prompt: Some("hello".into()),
+            restore: AcpRestoreMode::New,
+            session_id: None,
+            permission: AcpPermissionPolicy::AllowOnce,
+            timeout: Duration::from_secs(5),
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_initializes_prompts_and_selects_permission_by_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = fake_agent(dir.path());
+        let report = probe_acp_agent(&options(
+            format!("{} --ignored", agent.to_string_lossy()),
+            dir.path(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(report.protocol_version, 1);
+        assert_eq!(report.session_id, "fake-session");
+        assert_eq!(report.stop_reason.as_deref(), Some("end_turn"));
+        assert_eq!(report.permission_requests.len(), 1);
+        assert_eq!(
+            report.permission_requests[0]["decision"],
+            "selected:allow_once:allow"
+        );
+        let text = report
+            .updates
+            .iter()
+            .filter_map(|update| update["content"]["text"].as_str())
+            .collect::<String>();
+        assert_eq!(text, "structured output");
+    }
+
+    #[test]
+    fn allow_once_never_escalates_to_allow_always() {
+        use agent_client_protocol::v1::schema::{
+            PermissionOption, ToolCallUpdate, ToolCallUpdateFields,
+        };
+
+        let request = RequestPermissionRequest::new(
+            "session",
+            ToolCallUpdate::new("tool", ToolCallUpdateFields::new()),
+            vec![
+                PermissionOption::new("always", "Allow always", PermissionOptionKind::AllowAlways),
+                PermissionOption::new("deny", "Reject once", PermissionOptionKind::RejectOnce),
+            ],
+        );
+        let (kind, option_id) =
+            permission_choice(&request.options, AcpPermissionPolicy::AllowOnce).unwrap();
+        assert_eq!(kind, PermissionOptionKind::RejectOnce);
+        assert_eq!(option_id.0.as_ref(), "deny");
+    }
+
+    #[tokio::test]
+    async fn allow_once_cancels_when_only_allow_always_is_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = cancel_only_agent(dir.path());
+        let report = probe_acp_agent(&options(agent.to_string_lossy().to_string(), dir.path()))
+            .await
+            .unwrap();
+        assert_eq!(report.stop_reason.as_deref(), Some("cancelled"));
+        assert_eq!(report.permission_requests.len(), 1);
+        assert_eq!(report.permission_requests[0]["decision"], "cancelled");
+    }
+
+    #[tokio::test]
+    async fn probe_load_and_resume_collect_replayed_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = fake_agent(dir.path());
+        for restore in [AcpRestoreMode::Load, AcpRestoreMode::Resume] {
+            let mut opts = options(agent.to_string_lossy().to_string(), dir.path());
+            opts.restore = restore;
+            opts.session_id = Some("fake-session".into());
+            opts.prompt = None;
+            let report = probe_acp_agent(&opts).await.unwrap();
+            assert_eq!(report.session_id, "fake-session");
+            assert_eq!(report.updates.len(), 1);
+            assert_eq!(report.updates[0]["content"]["text"], "restored ");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_includes_early_stderr_in_startup_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("stderr-acp.py");
+        std::fs::write(
+            &agent,
+            r#"#!/usr/bin/env python3
+import json, sys
+print("early diagnostic", file=sys.stderr, flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32000,"message":"init boom"}}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = probe_acp_agent(&options(agent.to_string_lossy().to_string(), dir.path()))
+            .await
+            .unwrap_err();
+        let rendered = format!("{error:#}");
+        assert!(rendered.contains("early diagnostic"), "{rendered}");
+        assert!(rendered.contains("init boom"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_unknown_command_quoting() {
+        assert!(acp_agent("unterminated '").is_err());
+        assert!(acp_agent("").is_err());
+    }
+}

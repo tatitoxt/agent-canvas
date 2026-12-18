@@ -2,6 +2,7 @@
 //! Used by both the canvasd daemon (WS, remote access) and the Tauri app
 //! (native commands/events).
 
+pub mod acp;
 pub mod agent;
 pub mod backup_package;
 pub mod chain;
