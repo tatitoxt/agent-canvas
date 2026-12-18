@@ -11,7 +11,7 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, Implementation, InitializeRequest, PermissionOption, PermissionOptionKind,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionId, SessionNotification, ToolCallUpdate,
+    SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate, ToolCallUpdate,
 };
 use agent_client_protocol::v1::{ConnectionTo, SessionMessage};
 use agent_client_protocol::{Agent, Client, Dispatch, JsonRpcMessage, LineDirection};
@@ -43,7 +43,7 @@ pub enum AcpRuntimeEvent {
     },
     Update {
         session_id: String,
-        update: Value,
+        update: SessionUpdate,
     },
     PermissionRequested {
         permission_id: u64,
@@ -509,7 +509,7 @@ async fn run_session(
                             let notification = SessionNotification::parse_message(message.method(), message.params())?;
                             emit(&events, AcpRuntimeEvent::Update {
                                 session_id: notification.session_id.0.to_string(),
-                                update: acp_json(&notification.update)?,
+                                update: notification.update,
                             });
                         }
                         Dispatch::Request(message, responder) if RequestPermissionRequest::matches_method(message.method()) => {
@@ -774,7 +774,10 @@ for line in sys.stdin:
         runtime.send_prompt("hello").await.unwrap();
         match next_event(&mut rx).await {
             AcpRuntimeEvent::Update { update, .. } => {
-                assert_eq!(update["content"]["text"], "answer")
+                assert_eq!(
+                    serde_json::to_value(update).unwrap()["content"]["text"],
+                    "answer"
+                )
             }
             event => panic!("unexpected update event: {event:?}"),
         }
@@ -812,7 +815,10 @@ for line in sys.stdin:
             }
             match next_event(&mut rx).await {
                 AcpRuntimeEvent::Update { update, .. } => {
-                    assert_eq!(update["content"]["text"], "restored")
+                    assert_eq!(
+                        serde_json::to_value(update).unwrap()["content"]["text"],
+                        "restored"
+                    )
                 }
                 event => panic!("unexpected replay event: {event:?}"),
             }
@@ -900,7 +906,10 @@ for line in sys.stdin:
         }
         match next_event(&mut rx).await {
             AcpRuntimeEvent::Update { update, .. } => {
-                assert_eq!(update["content"]["text"], "denied")
+                assert_eq!(
+                    serde_json::to_value(update).unwrap()["content"]["text"],
+                    "denied"
+                )
             }
             event => panic!("unexpected update event: {event:?}"),
         }
