@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
+const MAX_PENDING_PERMISSIONS: usize = 32;
+
 #[derive(Debug, Clone)]
 pub struct AcpRuntimeConfig {
     pub command: String,
@@ -549,6 +551,11 @@ async fn run_session(
                                     }
                                 }
                             } else {
+                                if pending_permissions.len() >= MAX_PENDING_PERMISSIONS {
+                                    return Err(acp_internal(format!(
+                                        "ACP agent exceeded {MAX_PENDING_PERMISSIONS} pending permission requests"
+                                    )));
+                                }
                                 pending_permissions.insert(permission_id, pending);
                             }
                         }
@@ -699,6 +706,34 @@ for line in sys.stdin:
             }})
             send({"jsonrpc":"2.0","id":pending,"result":{"stopReason":"end_turn"}})
         pending = None
+"#,
+        )
+    }
+
+    fn permission_flood_agent(dir: &Path) -> PathBuf {
+        write_agent(
+            dir,
+            "permission-flood-acp.py",
+            r#"#!/usr/bin/env python3
+import json, sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    def send(value):
+        sys.stdout.write(json.dumps(value) + "\n")
+        sys.stdout.flush()
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1,"agentCapabilities":{}}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"flood-runtime"}})
+    elif method == "session/prompt":
+        for index in range(33):
+            send({"jsonrpc":"2.0","id":f"perm-{index}","method":"session/request_permission","params":{
+                "sessionId": msg["params"]["sessionId"],
+                "toolCall": {"toolCallId":f"tool-{index}","title":"Fixture command"},
+                "options": [{"optionId":"allow","name":"Allow once","kind":"allow_once"}]
+            }})
 "#,
         )
     }
@@ -921,6 +956,34 @@ for line in sys.stdin:
                 assert_eq!(error, None);
             }
             event => panic!("unexpected finish event: {event:?}"),
+        }
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn runtime_bounds_pending_permission_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = permission_flood_agent(dir.path());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let runtime =
+            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+        assert!(matches!(
+            next_event(&mut rx).await,
+            AcpRuntimeEvent::SessionStarted { .. }
+        ));
+        runtime.send_prompt("flood permissions").await.unwrap();
+        loop {
+            match next_event(&mut rx).await {
+                AcpRuntimeEvent::Fatal { message } => {
+                    assert!(
+                        message.contains("exceeded 32 pending permission requests"),
+                        "{message}"
+                    );
+                    break;
+                }
+                AcpRuntimeEvent::PermissionRequested { .. } => {}
+                event => panic!("unexpected permission flood event: {event:?}"),
+            }
         }
         runtime.shutdown().await;
     }
