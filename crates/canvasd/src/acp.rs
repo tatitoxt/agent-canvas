@@ -106,15 +106,15 @@ struct ProbeExchange {
     stop_reason: Option<String>,
 }
 
-fn acp_agent(command: &str) -> Result<AcpAgent> {
+pub(crate) fn acp_agent(command: &str) -> Result<AcpAgent> {
     AcpAgent::from_str(command).map_err(|error| anyhow::anyhow!("invalid agent command: {error}"))
 }
 
-fn acp_internal(message: impl Into<String>) -> AcpError {
+pub(crate) fn acp_internal(message: impl Into<String>) -> AcpError {
     AcpError::new(AcpErrorCode::INTERNAL_ERROR, message)
 }
 
-fn acp_json(value: &impl serde::Serialize) -> std::result::Result<Value, AcpError> {
+pub(crate) fn acp_json(value: &impl serde::Serialize) -> std::result::Result<Value, AcpError> {
     serde_json::to_value(value)
         .map_err(|error| acp_internal(format!("cannot serialize ACP value: {error}")))
 }
@@ -160,7 +160,7 @@ fn permission_kind_name(kind: PermissionOptionKind) -> &'static str {
     }
 }
 
-fn push_stderr_tail(buffer: &mut Vec<u8>, chunk: &[u8]) {
+pub(crate) fn push_stderr_tail(buffer: &mut Vec<u8>, chunk: &[u8]) {
     const MAX_STDERR_BYTES: usize = 8 * 1024;
     buffer.extend_from_slice(chunk);
     if buffer.len() > MAX_STDERR_BYTES {

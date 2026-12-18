@@ -190,7 +190,7 @@ Unknown or future adapter versions downgrade to `none`. Until a provider
 exposes stable structured events, terminal scrollback remains output transport
 and is never promoted into a model-reply event.
 
-### ACP v1 probe
+### ACP v1 probe and runtime
 
 `canvasctl acp probe` is the first stable-v1 Agent Client Protocol adapter
 surface. It launches an ACP agent over newline-delimited JSON-RPC stdio and
@@ -212,9 +212,23 @@ matching capability. Example:
 canvasctl acp probe --cmd "gemini --acp" --cwd . --prompt "Summarize this repo"
 ```
 
-This is an adapter/probe contract, not yet a replacement for the PTY runtime.
-Until the runtime integration lands, board agents still use terminal transport
-and ACP output is not written into durable threads as model replies.
+`canvasd::acp_runtime` is the long-lived runtime counterpart. One runtime owns
+one stable-v1 ACP session behind a small command/event seam: callers queue a
+prompt (at most one active prompt, because `session/prompt` has no correlation
+id), cancel the active turn, resolve a pending permission by option id after verifying its exact
+schema `kind`, or shut the session down. Events expose session startup, structured
+`session/update` payloads, permission requests/resolutions, prompt completion,
+fatal startup/runtime errors, and close state. Startup is bounded explicitly;
+process lifecycle and restore replay routing remain owned by the official SDK.
+Permission requests are held for an operator decision rather than auto-approved,
+with at most 32 unresolved requests and 16 unique options per request before
+the session is treated as malicious or defective. Permission requests outside
+an active turn are answered `cancelled`; prompt cancellation resolves every
+pending permission as `cancelled` before the turn ends.
+
+This is still not wired as a board-agent transport. Board agents continue to use
+terminal transport, and ACP output is not written into durable threads as model
+replies until the runtime/thread integration lands.
 
 ### Kanban notes, vault, memory, artifacts
 
