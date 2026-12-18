@@ -92,6 +92,20 @@ export function durableThreadLines(events: ThreadEvent[], localLines: ThreadLine
       if (event.request_id && localReceiptIds.has(event.request_id)) continue;
       rows.push({ ...base, role: "thread", kind: "receipt", text: receiptText(event) });
     } else if (event.kind === "approval") {
+      if (event.metadata?.transport === "acp") {
+        if (event.metadata?.state === "requested") continue;
+        const decision = typeof event.metadata?.decision === "string" ? event.metadata.decision : "";
+        const outcome = decision.startsWith("selected:allow")
+          ? "allowed"
+          : decision.startsWith("selected:reject")
+            ? "rejected"
+            : decision === "cancelled" || decision === "session_closed"
+              ? "cancelled"
+              : "resolved";
+        const title = event.body.trim();
+        rows.push({ ...base, role: "thread", kind: "receipt", text: `ACP permission ${outcome}${title ? `: ${title}` : ""}` });
+        continue;
+      }
       const decision = event.metadata?.decision === "denied" ? "denied" : "approved";
       rows.push({ ...base, role: "thread", kind: "receipt", text: `Input ${decision}.` });
     } else if (event.kind === "model_message") {

@@ -293,3 +293,30 @@
     grid-column: 1 / -1;
   }
 }
+
+.mobile-triage-details summary {
+  color: var(--cv-ink-faint);
+  cursor: pointer;
+  font-size: var(--cv-text-xxs);
+  list-style-position: inside;
+  margin: 2px 0 4px;
+}
+
+.mobile-triage-details summary:focus-visible {
+  border-radius: 6px;
+  outline: 1px solid color-mix(in srgb, var(--cv-ink) 58%, transparent);
+  outline-offset: 2px;
+}
+
+.mobile-triage-detail {
+  color: var(--cv-ink-dim);
+  display: -webkit-box;
+  font-size: var(--cv-text-xxs);
+  line-height: 1.4;
+  max-height: 4.2em;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-wrap;
+}

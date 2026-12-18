@@ -80,6 +80,8 @@ keep a connection alive. Mint and revoke via `POST /api/tokens` and
 | `confirm_destructive` | `agent_id`, `action`                               | Destructive-action gate — never triggered by text inside a prompt. |
 | `approve_input`     | `agent_id`                                           | Write the supervised mode's stashed input (one pending per agent). |
 | `deny_input`        | `agent_id`                                           | Drop the stashed input. |
+| `decide_acp_permission` | `agent_id`, `permission_id`, `option_id`, `kind` | Operator-only answer to one pending structured ACP permission request. `kind` is `allow_once`/`allow_always`/`reject_once`/`reject_always`; the daemon validates both the exact advertised option id and kind before responding and never falls back to position or a broader grant. Requires snapshot feature `acp_permission_bridge`. |
+| `cancel_acp_permission` | `agent_id`, `permission_id` | Operator-only cancellation of the whole provider turn holding that pending permission. This is the fail-closed denial path when the advertised options do not include the rejection shape the operator wants. |
 | `transcript`        | `agent_id`                                           | Replay a dead agent's saved transcript as binary PTY frames. |
 | `diff_detail`       | `agent_id`                                           | Full unified diff of uncommitted worktree changes. |
 | `git_push`          | `agent_id`                                           | Push the worktree branch to origin. |
@@ -283,9 +285,23 @@ experimental transport, not automatic provider selection: every such launch
 starts a fresh stable-v1 provider session (`restore` remains `none`), terminal
 scrollback is absent by design, and structured replies are written only by the
 single process control-plane consumer. Operator chat/steering uses
-`prompt_text`; the raw PTY writer is disabled. ACP permission requests are
-conservatively rejected, or the turn is cancelled when no exact reject option is
-advertised, until the Canvas approval-policy bridge lands.
+`prompt_text`; the raw PTY writer is disabled.
+
+ACP permission requests bridge into the Canvas approval policy instead of being
+auto-approved or silently rejected. The control plane keeps a bounded in-memory
+queue per live session, exposes exact provider-advertised options in operator
+snapshots/events, and reconnecting operator clients rebuild the same pending
+state. Approval UI chooses an exact `option_id` plus schema `kind`; the backend
+revalidates both against the live request before answering the provider.
+`allow_once` never widens into `allow_always`, terminal `approve_input` /
+`deny_input` remain PTY-only, observer tokens cannot mutate either surface, and
+agent credentials cannot approve themselves or another agent. Bulk terminal
+approval actions never mass-decide structured permission requests. Requests
+hold the provider turn until the operator decides, the operator cancels the
+turn, or the session closes. Raw tool input may be shown transiently to help
+the operator decide, but it is bounded, stripped from observer/agent snapshots
+and events, and is not persisted as thread truth; durable `approval`
+thread rows record only the request title, option metadata, and resolution.
 
 ### Kanban notes, vault, memory, artifacts
 
@@ -338,7 +354,7 @@ Sent once at connect:
 
 | type       | Fields |
 |------------|--------|
-| `snapshot` | `boards[]`, `agents[]`, `delegations[]`, `workspaces[]`, `layout` (node_id → `[x, y]`), `approvals` (agent_id → held input line), `automations[]`, `accounts[]`, `notes[]`, `artifacts[]`, `plan_tasks[]` when present, `threads[]` metadata for operators, `loops[]`, `repo_url` (normalized https origin, or null). |
+| `snapshot` | `boards[]`, `agents[]`, `delegations[]`, `workspaces[]`, `layout` (node_id → `[x, y]`), `approvals` (agent_id → first held input/permission line), `acp_approvals[]` (exact pending structured permission requests), `automations[]`, `accounts[]`, `notes[]`, `artifacts[]`, `plan_tasks[]` when present, `threads[]` metadata for operators, `loops[]`, `repo_url` (normalized https origin, or null). |
 
 Plan-DAG mutations also broadcast `plan_tasks_changed` with `board_id` and
 the refreshed `tasks[]` for that board. Carrying the board graph keeps clients
@@ -355,6 +371,9 @@ Live events:
 | `usage`               | `agent_id`, `usage` (`input_tokens`, `output_tokens`) — token counts the CLI itself emitted; absent for CLIs that expose nothing parseable |
 | `diff`                | `agent_id`, `files`, `paths[]`, `branch` — uncommitted worktree state (the node's diff badge) |
 | `needs_approval`      | `agent_id`, `line` — a supervised agent's PTY input matched a destructive pattern and is held |
+| `acp_permission_needed` | `request` — pending structured permission with `agent_id`, runtime-local `permission_id`, bounded title/detail and exact advertised `options[]` |
+| `acp_permission_resolved` | `agent_id`, `permission_id`, `decision` — the provider runtime answered or cancelled that pending request |
+| `acp_permission_decision_failed` | `agent_id`, `permission_id`, `pending`, `message` — an operator decision was not submitted; `pending` means retry is still possible |
 | `needs_attention`     | `agent_id`, `reason` — an automation guardrail fired (idle past `idle_secs`, or gated input its policy denied) |
 | `delegation`          | `edge_id`, `from`, `to`, `task` — new delegation edge    |
 | `result`              | `edge_id`, `summary`, `files` — the child's `CANVAS_RESULT` line + changed-file count; resolves the edge |

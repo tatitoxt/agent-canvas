@@ -57,6 +57,31 @@ pub struct SnapshotCoordinatorInputReceipt {
     pub status: String,
 }
 
+/// Wire-safe projection of one advertised ACP permission option. The backend
+/// still revalidates `option_id` + `kind` against the live request before
+/// answering the agent; clients never select by position or display name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcpPermissionOptionSnapshot {
+    pub option_id: String,
+    pub name: String,
+    pub kind: crate::acp_runtime::AcpPermissionKind,
+}
+
+/// Pending structured-agent tool permission. Unlike terminal input approvals,
+/// one ACP agent may have a small queue of concurrent permission requests;
+/// `permission_id` is runtime-local and correlates decision/resolution events.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcpPermissionRequestSnapshot {
+    pub agent_id: String,
+    pub permission_id: u64,
+    pub session_id: String,
+    pub tool_call_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub options: Vec<AcpPermissionOptionSnapshot>,
+}
+
 impl CoordinatorInputReceipt {
     pub fn rejected(message: impl Into<String>) -> Self {
         Self {
@@ -455,6 +480,21 @@ pub enum ClientMsg {
     /// Drops the stashed payload — the agent never receives it.
     DenyInput {
         agent_id: String,
+    },
+    /// Operator decision for a structured ACP tool-permission request. The
+    /// backend validates that the exact advertised option identity and kind
+    /// are still pending before answering the agent.
+    DecideAcpPermission {
+        agent_id: String,
+        permission_id: u64,
+        option_id: String,
+        kind: crate::acp_runtime::AcpPermissionKind,
+    },
+    /// Cancel the whole provider turn holding this permission. Used when the
+    /// advertised option set does not include the denial shape the operator wants.
+    CancelAcpPermission {
+        agent_id: String,
+        permission_id: u64,
     },
     /// Persist a node's canvas position (drag end).
     MoveNode {
@@ -872,6 +912,26 @@ pub enum ServerMsg {
         pending: bool,
         message: String,
     },
+    /// A structured ACP agent is waiting for the operator to choose one of
+    /// the exact permission options advertised by the provider.
+    AcpPermissionNeeded {
+        request: AcpPermissionRequestSnapshot,
+    },
+    /// A pending ACP permission request was answered or cancelled by the
+    /// provider runtime. `decision` is diagnostic text, not a grant by itself.
+    AcpPermissionResolved {
+        agent_id: String,
+        permission_id: u64,
+        decision: String,
+    },
+    /// An operator ACP permission decision could not be submitted. `pending`
+    /// says whether the request is still available for retry.
+    AcpPermissionDecisionFailed {
+        agent_id: String,
+        permission_id: u64,
+        pending: bool,
+        message: String,
+    },
     /// An automation guardrail fired: the agent hung past its idle limit
     /// or hit a gated command its policy denied.
     NeedsAttention {
@@ -1041,8 +1101,15 @@ pub enum ServerMsg {
         workspaces: Vec<SnapshotWorkspace>,
         layout: std::collections::HashMap<String, (f64, f64)>,
         /// Held supervised inputs: agent_id → the line awaiting approval.
-        /// Replayed so late-joining clients still see pending gates.
+        /// Replayed so late-joining clients still see pending gates. The first
+        /// visible structured ACP permission is represented here too so older
+        /// approval queues still count it, while `acp_approvals` carries the
+        /// exact actionable options.
         approvals: std::collections::HashMap<String, String>,
+        /// Pending structured ACP permission requests with exact advertised
+        /// option identities. Operator-only decision messages mutate them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        acp_approvals: Vec<AcpPermissionRequestSnapshot>,
         automations: Vec<SnapshotAutomation>,
         /// Registered named accounts (id, cli, label).
         accounts: Vec<SnapshotAccount>,

@@ -67,6 +67,14 @@ pub enum AcpConversationEvent {
         session_id: String,
         decision: String,
     },
+    /// A queued operator decision never reached the provider. The control
+    /// plane keeps the request visible while it is still pending so the
+    /// operator can retry instead of mistaking the failure for a denial.
+    PermissionDecisionFailed {
+        agent_id: String,
+        permission_id: u64,
+        message: String,
+    },
     Fatal {
         agent_id: String,
         message: String,
@@ -655,14 +663,47 @@ async fn run_actor(
                 }
             }
             ActorMsg::ResolvePermission { agent_id, decision } => {
-                if let Some(runtime) = actor
+                let permission_id = decision.permission_id;
+                let Some(runtime) = actor
                     .sessions
                     .get(&agent_id)
                     .map(|session| &session.runtime)
-                {
-                    if let Ok(acknowledgement) = runtime.queue_permission_decision(decision) {
+                else {
+                    actor.emit(AcpConversationEvent::PermissionDecisionFailed {
+                        agent_id,
+                        permission_id,
+                        message: "ACP conversation runtime is closed".to_string(),
+                    });
+                    continue;
+                };
+                match runtime.queue_permission_decision(decision) {
+                    Ok(acknowledgement) => {
+                        let events = actor.events.clone();
+                        let agent_id = agent_id.clone();
                         tokio::spawn(async move {
-                            let _ = acknowledgement.await;
+                            let failed = match acknowledgement.await {
+                                Ok(Ok(())) => None,
+                                Ok(Err(message)) => Some(message),
+                                Err(_) => Some(
+                                    "ACP runtime closed before accepting the permission decision"
+                                        .to_string(),
+                                ),
+                            };
+                            if let Some(message) = failed {
+                                let _ =
+                                    events.send(AcpConversationEvent::PermissionDecisionFailed {
+                                        agent_id,
+                                        permission_id,
+                                        message,
+                                    });
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        actor.emit(AcpConversationEvent::PermissionDecisionFailed {
+                            agent_id,
+                            permission_id,
+                            message: error.to_string(),
                         });
                     }
                 }

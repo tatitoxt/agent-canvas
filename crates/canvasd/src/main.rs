@@ -1785,15 +1785,24 @@ async fn handle_socket(
                 features.push("connectors_slack_post".to_string());
                 features.push("connectors_slack_grant_delete".to_string());
             }
+            if let ServerMsg::Snapshot { acp_approvals, .. } = &mut snapshot {
+                if !matches!(principal, ClientPrincipal::Operator) {
+                    for request in acp_approvals.iter_mut() {
+                        request.detail = None;
+                    }
+                }
+            }
             if principal.hides_private_terminal_data() {
                 if let ServerMsg::Snapshot {
                     approvals,
+                    acp_approvals,
                     artifacts,
                     delegations,
                     ..
                 } = &mut snapshot
                 {
                     approvals.retain(|agent_id, _| !agent_is_private(&state, agent_id));
+                    acp_approvals.retain(|request| !agent_is_private(&state, &request.agent_id));
                     artifacts.retain(|artifact| {
                         artifact
                             .agent_id
@@ -1883,6 +1892,11 @@ async fn handle_socket(
                 // A private profile must never be delivered by the shared event stream.
                 Ok(Event::Control(ServerMsg::Bots { .. })) => continue,
                 Ok(Event::Control(mut msg)) => {
+                    if !matches!(writer_principal, ClientPrincipal::Operator) {
+                        if let ServerMsg::AcpPermissionNeeded { request } = &mut msg {
+                            request.detail = None;
+                        }
+                    }
                     // Connector replies are requester-oriented and can carry
                     // workspace/account metadata. Operators receive them;
                     // observers never do; agents receive only the result for
@@ -1928,8 +1942,13 @@ async fn handle_socket(
                     if writer_principal.hides_private_terminal_data() {
                         let private_terminal_event = match &msg {
                             ServerMsg::Activity { agent_id, .. }
-                            | ServerMsg::NeedsApproval { agent_id, .. } => {
+                            | ServerMsg::NeedsApproval { agent_id, .. }
+                            | ServerMsg::AcpPermissionResolved { agent_id, .. }
+                            | ServerMsg::AcpPermissionDecisionFailed { agent_id, .. } => {
                                 agent_is_private(&writer_state, agent_id)
+                            }
+                            ServerMsg::AcpPermissionNeeded { request } => {
+                                agent_is_private(&writer_state, &request.agent_id)
                             }
                             ServerMsg::ArtifactCreated { artifact } => artifact
                                 .agent_id
@@ -2815,6 +2834,28 @@ fn handle_client_msg_scoped(
         ClientMsg::DenyInput { agent_id } => {
             handlers::agents::handle_deny_input(state, send_control, agent_id)
         }
+        ClientMsg::DecideAcpPermission {
+            agent_id,
+            permission_id,
+            option_id,
+            kind,
+        } => handlers::agents::handle_decide_acp_permission(
+            state,
+            send_control,
+            agent_id,
+            permission_id,
+            option_id,
+            kind,
+        ),
+        ClientMsg::CancelAcpPermission {
+            agent_id,
+            permission_id,
+        } => handlers::agents::handle_cancel_acp_permission(
+            state,
+            send_control,
+            agent_id,
+            permission_id,
+        ),
         ClientMsg::PtyResize {
             agent_id,
             cols,
@@ -4878,6 +4919,8 @@ mod scope_tests {
             serde_json::json!({"cmd": "note_upsert", "col": "todo", "text": "t"}),
             serde_json::json!({"cmd": "create_board", "name": "b"}),
             serde_json::json!({"cmd": "set_permission", "agent_id": "a", "permission": "full"}),
+            serde_json::json!({"cmd": "decide_acp_permission", "agent_id": "a", "permission_id": 1, "option_id": "allow", "kind": "allow_once"}),
+            serde_json::json!({"cmd": "cancel_acp_permission", "agent_id": "a", "permission_id": 1}),
             serde_json::json!({"cmd": "obsidian_bridge_install", "dir": tmp.path().display().to_string()}),
             serde_json::json!({"cmd": "obsidian_bridge_command", "dir": tmp.path().display().to_string(), "id": "cmd-1", "command_type": "open_note", "path": "note.md"}),
         ] {

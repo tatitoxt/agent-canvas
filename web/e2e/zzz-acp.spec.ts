@@ -106,3 +106,69 @@ test("structured ACP agents round-trip prompt text into the durable thread", asy
   await expect(page.getByTestId("structured-acp-notice")).toContainText("no terminal scrollback");
   await reloadedCard.screenshot({ path: info.outputPath("acp-roundtrip.png") });
 });
+
+test("ACP permission requests use exact provider options and persist their decision", async ({ page }, info) => {
+  const { port, token } = await boot(page);
+  const name = `acp-permission-${Date.now()}`;
+  const agentId = await spawnAcpAgent(port, token, name, "acp:acp-fixture");
+  const card = page.locator(`.react-flow__node[data-id="${agentId}"] .agent-card`);
+  await expect(card).toBeVisible({ timeout: 10_000 });
+  await card.getByRole("button", { name: "Chat", exact: true }).click();
+  const log = card.getByRole("log");
+  await card.getByLabel(`Message ${name}`).fill("permission cleanup");
+  await card.getByRole("button", { name: "Send message" }).click();
+  await expect(log).toContainText("permission cleanup", { timeout: 8_000 });
+
+  const approvalBar = page.getByTestId("global-approval-bar");
+  await expect(approvalBar).toBeVisible({ timeout: 8_000 });
+  await expect(approvalBar).toContainText("Run destructive cleanup");
+  await expect(approvalBar.getByRole("button", { name: "Allow once", exact: true })).toBeVisible();
+  await expect(approvalBar.getByRole("button", { name: "Always allow", exact: true })).toBeVisible();
+  await expect(approvalBar.getByRole("button", { name: "Reject once", exact: true })).toBeVisible();
+  await expect(approvalBar.getByRole("button", { name: "Always reject", exact: true })).toBeVisible();
+  await expect(approvalBar).not.toContainText("rm -rf build-cache");
+  await approvalBar.locator(".cv-approval-command").click();
+  await expect(approvalBar).toContainText("rm -rf build-cache");
+  await approvalBar.screenshot({ path: info.outputPath("acp-permission-bar.png") });
+
+  // A reconnect must restore the live provider-held permission from the
+  // snapshot, including exact options, before the operator answers it.
+  await page.reload();
+  const reconnectedBar = page.getByTestId("global-approval-bar");
+  await expect(reconnectedBar).toBeVisible({ timeout: 10_000 });
+  await expect(reconnectedBar).toContainText("Run destructive cleanup");
+  await expect(reconnectedBar.getByRole("button", { name: "Reject once", exact: true })).toBeVisible();
+
+  // Choosing Reject once proves the client sends the exact advertised option
+  // identity/kind: the fixture answers differently for allow vs reject.
+  await reconnectedBar.getByRole("button", { name: "Reject once", exact: true }).click();
+  await expect(reconnectedBar).toBeHidden({ timeout: 8_000 });
+  const reconnectedCard = page.locator(`.react-flow__node[data-id="${agentId}"] .agent-card`);
+  await reconnectedCard.getByRole("button", { name: "Chat", exact: true }).click();
+  const reconnectedLog = reconnectedCard.getByRole("log");
+  await expect(reconnectedLog).toContainText("ACP permission rejected: Run destructive cleanup", { timeout: 8_000 });
+  await expect(reconnectedLog).toContainText("permission rejected", { timeout: 8_000 });
+
+  // When no advertised option matches the operator's intent, Canvas can cancel
+  // the whole provider turn instead of inventing a rejection option.
+  await reconnectedCard.getByLabel(`Message ${name}`).fill("permission cleanup again");
+  await reconnectedCard.getByRole("button", { name: "Send message" }).click();
+  await expect(reconnectedBar).toBeVisible({ timeout: 8_000 });
+  await reconnectedBar.getByRole("button", { name: "cancel turn", exact: true }).click();
+  await expect(reconnectedLog).toContainText("ACP permission cancelled: Run destructive cleanup", { timeout: 8_000 });
+  await expect(reconnectedLog).toContainText("permission cancelled", { timeout: 8_000 });
+
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage).filter((key) => key.startsWith("cv-thread-log"))) {
+      localStorage.removeItem(key);
+    }
+  });
+  await page.reload();
+  const reloadedCard = page.locator(`.react-flow__node[data-id="${agentId}"] .agent-card`);
+  await expect(reloadedCard).toBeVisible({ timeout: 10_000 });
+  await reloadedCard.getByRole("button", { name: "Chat", exact: true }).click();
+  const durableLog = reloadedCard.getByRole("log");
+  await expect(durableLog).toContainText("permission cleanup", { timeout: 8_000 });
+  await expect(durableLog).toContainText("ACP permission rejected: Run destructive cleanup", { timeout: 8_000 });
+  await expect(durableLog).toContainText("permission rejected", { timeout: 8_000 });
+});

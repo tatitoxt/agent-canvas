@@ -4,7 +4,8 @@
 
 use crate::acp::AcpRestoreMode;
 use crate::acp_conversation::{AcpConversationEvent, AcpConversationService, AcpConversationStart};
-use crate::acp_runtime::AcpPermissionDecision;
+use crate::acp_runtime::{AcpPermissionDecision, AcpPermissionKind};
+use crate::protocol::AcpPermissionRequestSnapshot;
 use anyhow::{Context, Result};
 use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
 use std::{
@@ -659,6 +660,10 @@ pub struct AgentManager {
     /// receiver is claimed by the process control plane, which is the only
     /// writer allowed to persist ACP model output.
     acp_service: Mutex<Option<AcpServiceState>>,
+    /// Provider-advertised ACP permission requests awaiting operator choice.
+    /// Kept in memory because they are live RPC responder state, not durable
+    /// conversation history; reconnecting clients rebuild them from snapshots.
+    acp_permissions: Mutex<HashMap<AgentId, Vec<AcpPermissionRequestSnapshot>>>,
 }
 
 impl Drop for AgentManager {
@@ -1373,6 +1378,7 @@ impl AgentManager {
             #[cfg(unix)]
             shim_exe: Mutex::new(None),
             acp_service: Mutex::new(None),
+            acp_permissions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1436,6 +1442,146 @@ impl AgentManager {
         let agents = self.agents.lock().unwrap();
         let agent = agents.get(agent_id).context("no such agent")?;
         agent.write_prompt(text, request_id)
+    }
+
+    pub fn acp_permission_requested(&self, request: AcpPermissionRequestSnapshot) -> bool {
+        if !self.is_acp(&request.agent_id) {
+            return false;
+        }
+        const MAX_QUEUED_PERMISSIONS: usize = 32;
+        let mut pending = self.acp_permissions.lock().unwrap();
+        let queue = pending.entry(request.agent_id.clone()).or_default();
+        if queue.len() >= MAX_QUEUED_PERMISSIONS
+            || queue
+                .iter()
+                .any(|existing| existing.permission_id == request.permission_id)
+        {
+            return false;
+        }
+        queue.push(request);
+        true
+    }
+
+    pub fn acp_permission_resolved(
+        &self,
+        agent_id: &str,
+        permission_id: u64,
+    ) -> Option<AcpPermissionRequestSnapshot> {
+        let mut pending = self.acp_permissions.lock().unwrap();
+        let queue = pending.get_mut(agent_id)?;
+        let index = queue
+            .iter()
+            .position(|request| request.permission_id == permission_id)?;
+        let removed = queue.remove(index);
+        if queue.is_empty() {
+            pending.remove(agent_id);
+        }
+        Some(removed)
+    }
+
+    pub fn clear_acp_permissions(&self, agent_id: &str) -> Vec<AcpPermissionRequestSnapshot> {
+        self.acp_permissions
+            .lock()
+            .unwrap()
+            .remove(agent_id)
+            .unwrap_or_default()
+    }
+
+    pub fn acp_permission_snapshots(&self) -> Vec<AcpPermissionRequestSnapshot> {
+        let mut requests = self
+            .acp_permissions
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
+        requests.sort_by(|a, b| {
+            a.agent_id
+                .cmp(&b.agent_id)
+                .then(a.permission_id.cmp(&b.permission_id))
+        });
+        requests
+    }
+
+    pub fn acp_permission_lines(&self) -> HashMap<String, String> {
+        self.acp_permissions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(agent_id, queue)| {
+                let first = queue.first()?;
+                let suffix = if queue.len() > 1 {
+                    format!(" (+{} more)", queue.len() - 1)
+                } else {
+                    String::new()
+                };
+                Some((
+                    agent_id.clone(),
+                    format!("ACP permission: {}{}", first.title, suffix),
+                ))
+            })
+            .collect()
+    }
+
+    pub fn acp_permission_pending(&self, agent_id: &str, permission_id: u64) -> bool {
+        self.acp_permissions
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .is_some_and(|queue| {
+                queue
+                    .iter()
+                    .any(|request| request.permission_id == permission_id)
+            })
+    }
+
+    pub fn cancel_acp_permission(&self, agent_id: &str, permission_id: u64) -> Result<()> {
+        anyhow::ensure!(
+            self.acp_permission_pending(agent_id, permission_id),
+            "ACP permission {permission_id} is not pending"
+        );
+        self.acp_cancel_prompt(agent_id)
+    }
+
+    pub fn decide_acp_permission(
+        &self,
+        agent_id: &str,
+        permission_id: u64,
+        option_id: &str,
+        kind: AcpPermissionKind,
+    ) -> Result<()> {
+        let request = self
+            .acp_permissions
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .and_then(|queue| {
+                queue
+                    .iter()
+                    .find(|request| request.permission_id == permission_id)
+                    .cloned()
+            })
+            .with_context(|| format!("ACP permission {permission_id} is not pending"))?;
+        let option = request
+            .options
+            .iter()
+            .find(|option| option.option_id == option_id)
+            .with_context(|| format!("the agent did not offer permission option {option_id}"))?;
+        anyhow::ensure!(
+            option.kind == kind,
+            "permission option {option_id} is {}, not {}",
+            option.kind.name(),
+            kind.name()
+        );
+        self.acp_decide_permission(
+            agent_id,
+            AcpPermissionDecision {
+                permission_id,
+                option_id: option_id.to_string(),
+                kind,
+            },
+        )
     }
 
     pub(crate) fn acp_session_started(&self, agent_id: &str, session_id: &str) {

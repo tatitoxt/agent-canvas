@@ -10,6 +10,7 @@ import {
   coordinatorInputRequestId,
   encodePtyInput,
   parseCoordinatorInputResult,
+  type AcpPermissionKind,
   type ConnectorGrant,
   type ConnectorInventory,
   type ConnectorRecord,
@@ -348,6 +349,31 @@ export class TauriCanvasClient {
       return true;
     } catch (error) {
       this.reportFailure("deny_input", error);
+      return false;
+    }
+  }
+
+  async decideAcpPermission(
+    agentId: string,
+    permissionId: number,
+    optionId: string,
+    kind: AcpPermissionKind,
+  ): Promise<boolean> {
+    try {
+      await invoke("decide_acp_permission", { agentId, permissionId, optionId, kind });
+      return true;
+    } catch (error) {
+      this.reportFailure("decide_acp_permission", error);
+      return false;
+    }
+  }
+
+  async cancelAcpPermission(agentId: string, permissionId: number): Promise<boolean> {
+    try {
+      await invoke("cancel_acp_permission", { agentId, permissionId });
+      return true;
+    } catch (error) {
+      this.reportFailure("cancel_acp_permission", error);
       return false;
     }
   }

@@ -2,7 +2,7 @@ import { uuidV4 } from "../lib/uuid";
 import { taskCommand, taskPrompt } from "./canvasTask";
 import { besideTask } from "./spawnLayout";
 import { dispatchVaultResults } from "./vaultSearchResults";
-import { CanvasClient, type ServerMsg } from "../daemon/client";
+import { CanvasClient, type AcpPermissionRequest, type ServerMsg } from "../daemon/client";
 import { bootstrapToken } from "../lib/bootstrapToken";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
 import { replayedPtyBytes } from "../board/ptyAccounting";
@@ -105,6 +105,23 @@ type ConnectionSliceDeps = {
   DISMISSED_RETURNS_KEY: string;
   DISMISSED_RECOVERY_BACKUPS_KEY: string;
 };
+
+function groupAcpApprovals(requests: AcpPermissionRequest[]): Record<string, AcpPermissionRequest[]> {
+  const grouped: Record<string, AcpPermissionRequest[]> = {};
+  for (const request of requests) {
+    const queue = grouped[request.agent_id] ?? [];
+    if (!queue.some((item) => item.permission_id === request.permission_id)) queue.push(request);
+    grouped[request.agent_id] = queue;
+  }
+  return grouped;
+}
+
+function acpApprovalLine(queue: AcpPermissionRequest[] | undefined): string | undefined {
+  const first = queue?.[0];
+  if (!first) return undefined;
+  const suffix = queue.length > 1 ? ` (+${queue.length - 1} more)` : "";
+  return `ACP permission: ${first.title}${suffix}`;
+}
 
 function restoreCoordinatorReceipts(
   log: BoardState["threadLog"],
@@ -678,6 +695,66 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             get().notify(msg.message);
             break;
           }
+          case "acp_permission_needed": {
+            const request = msg.request;
+            set((s) => {
+              const current = s.acpApprovals[request.agent_id] ?? [];
+              const queue = [
+                ...current.filter((item) => item.permission_id !== request.permission_id),
+                request,
+              ].slice(-32);
+              const acpApprovals = { ...s.acpApprovals, [request.agent_id]: queue };
+              const line = acpApprovalLine(queue);
+              return {
+                acpApprovals,
+                approvals: line ? { ...s.approvals, [request.agent_id]: line } : s.approvals,
+              };
+            });
+            const name = get().agents[request.agent_id]?.name ?? request.agent_id;
+            sysNotify(`${name} needs tool approval`, request.title, request.agent_id, "approval");
+            break;
+          }
+          case "acp_permission_resolved": {
+            const key = `${msg.agent_id}:${msg.permission_id}`;
+            const current = get().acpApprovals[msg.agent_id] ?? [];
+            const resolved = current.find((item) => item.permission_id === msg.permission_id);
+            const queue = current.filter((item) => item.permission_id !== msg.permission_id);
+            const acpApprovals = { ...get().acpApprovals };
+            if (queue.length) acpApprovals[msg.agent_id] = queue;
+            else delete acpApprovals[msg.agent_id];
+            const approvals = { ...get().approvals };
+            const nextLine = acpApprovalLine(queue);
+            if (nextLine) approvals[msg.agent_id] = nextLine;
+            else delete approvals[msg.agent_id];
+            const acpPermissionRequests = { ...get().acpPermissionRequests };
+            delete acpPermissionRequests[key];
+            set({ acpApprovals, approvals, acpPermissionRequests });
+            if (resolved) {
+              const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `ACP permission for ${name} ${msg.decision}: ${resolved.title}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
+            }
+            break;
+          }
+          case "acp_permission_decision_failed": {
+            const key = `${msg.agent_id}:${msg.permission_id}`;
+            const acpPermissionRequests = { ...get().acpPermissionRequests };
+            delete acpPermissionRequests[key];
+            const current = get().acpApprovals[msg.agent_id] ?? [];
+            let queue = current;
+            if (!msg.pending) queue = current.filter((item) => item.permission_id !== msg.permission_id);
+            const acpApprovals = { ...get().acpApprovals };
+            if (queue.length) acpApprovals[msg.agent_id] = queue;
+            else delete acpApprovals[msg.agent_id];
+            const approvals = { ...get().approvals };
+            const nextLine = acpApprovalLine(queue);
+            if (nextLine) approvals[msg.agent_id] = nextLine;
+            else delete approvals[msg.agent_id];
+            set({ acpPermissionRequests, acpApprovals, approvals });
+            const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
+            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `ACP permission decision failed for ${name}: ${msg.message}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
+            get().notify(msg.message);
+            break;
+          }
           case "permission_changed": {
             const a = get().agents;
             if (a[msg.agent_id]) {
@@ -1059,10 +1136,13 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               notificationSeq: notificationCenter.seq,
               workspaces,
               approvals: msg.approvals ?? {},
+              acpApprovals: groupAcpApprovals(msg.acp_approvals ?? []),
               approvalRequests: {},
+              acpPermissionRequests: {},
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               coordinatorInputAckSupported: msg.features?.includes("coordinator_input_ack") ?? false,
               acpPromptInputSupported: msg.features?.includes("acp_prompt_input") ?? false,
+              acpPermissionBridgeSupported: msg.features?.includes("acp_permission_bridge") ?? false,
               agentThreadsSupported: msg.features?.includes("agent_threads") ?? false,
               planTaskLaunchSupported: msg.features?.includes("plan_task_launch") ?? false,
               planTaskDependencyEditSupported: msg.features?.includes("plan_task_dependency_edit") ?? false,
