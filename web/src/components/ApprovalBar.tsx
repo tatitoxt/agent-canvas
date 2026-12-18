@@ -71,6 +71,7 @@ export function ApprovalBar({ rightLane = 0, suspended = false }: { rightLane?: 
   // Preserve the provider's advertised ordering exactly; Canvas must not
   // re-rank a sensitive choice set toward allow or reject.
   const acpOptions = acpRequest?.options ?? [];
+  const confirmingAcp = confirmAlways?.agentId === current.id && Boolean(acpRequest);
   const many = held.length > 1;
   const move = (delta: number) => {
     const next = held[(currentIndex + delta + held.length) % held.length];
@@ -160,8 +161,8 @@ export function ApprovalBar({ rightLane = 0, suspended = false }: { rightLane?: 
           </div>
         )}
         {confirmAlways?.agentId === current.id ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 6, flex: "none" }}>
-            <span style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", whiteSpace: "nowrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flex: confirmingAcp ? "1 0 100%" : "none", flexWrap: "wrap", justifyContent: confirmingAcp ? "flex-end" : "flex-start", order: confirmingAcp ? 1 : 0 }}>
+            <span style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", whiteSpace: "normal", minWidth: 0, overflowWrap: "anywhere" }}>
               {acpRequest
                 ? `allow always “${acpRequest.options.find((option) => option.option_id === confirmAlways?.optionId)?.name ?? "selected option"}” for ${current.name}?`
                 : `auto for ${current.name}?`}
