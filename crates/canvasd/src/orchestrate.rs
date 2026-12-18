@@ -2756,12 +2756,29 @@ mod resume_tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!worktree.exists(), "forget should remove a clean worktree");
-        let branches = Command::new("git")
-            .args(["branch", "--list", "canvas/*"])
-            .current_dir(&root)
-            .output()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+        // Branch deletion follows `git worktree remove` in the same cleanup
+        // thread, but the directory can disappear one instant before the ref
+        // deletion is committed. Wait for both facts instead of sampling that
+        // interleaving as a failure.
+        let branches = || {
+            Command::new("git")
+                .args(["branch", "--list", "canvas/*"])
+                .current_dir(&root)
+                .output()
+                .unwrap()
+        };
+        for _ in 0..100 {
+            if String::from_utf8_lossy(&branches().stdout)
+                .trim()
+                .is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(String::from_utf8_lossy(&branches().stdout)
+            .trim()
+            .is_empty());
     }
 
     #[tokio::test]
