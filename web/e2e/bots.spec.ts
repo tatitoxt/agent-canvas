@@ -223,7 +223,7 @@ exec cat
       await panel.getByRole("button",{name:"Refresh",exact:true}).click();
       return latest.textContent();
     },{timeout:10000,intervals:[300,700]}).toContain("released");
-    await expect(latest.locator("small").first()).toHaveAttribute("title",/cancelled by operator/);
+    await expect(latest.getByText(/cancelled by operator/)).toBeVisible();
     await expect(page.locator(".react-flow__node-agent")).toHaveCount(2);
     await panel.screenshot({path:info.outputPath("bot-cancelled-run.png")});
   } finally {writeFileSync(bin,old)}

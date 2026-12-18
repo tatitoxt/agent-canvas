@@ -166,7 +166,8 @@ function Profiles({board}: {board:string}) {
             const s=useBoard.getState();
             if (panels?.[id]?.collapsed) s.collapsePanelNode(id, false);
             s.bringCardToFront(id); s.requestFocus(id);
-          }}>{r.run}</button></div>
+          }}>{r.run}</button>
+          {r.error && <small className="bot-run-detail">{r.error}</small>}</div>
       })}
     </>}
   </section>;
