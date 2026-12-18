@@ -75,6 +75,9 @@ describe("canContinueProviderConversation", () => {
     expect(providerRestoreTitle("acp:codex-acp", restorable)).toContain("exact saved provider conversation");
     expect(canContinueProviderConversation("acp:codex-acp", { ...restorable, strategy: "acp-v1-no-restore" })).toBe(false);
     expect(canContinueProviderConversation("acp:codex-acp", { ...restorable, session_id: null })).toBe(false);
+    expect(canStartFreshProviderConversation("acp:codex-acp", { ...restorable, strategy: "acp-v1-no-restore" })).toBe(true);
+    expect(canStartFreshProviderConversation("acp:codex-acp", undefined)).toBe(true);
+    expect(canStartFreshProviderConversation("acp:", undefined)).toBe(false);
   });
 
   it("honors declared adapter capabilities and keeps restore copy honest", () => {

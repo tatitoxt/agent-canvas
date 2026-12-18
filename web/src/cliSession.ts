@@ -54,6 +54,12 @@ export function canStartFreshProviderConversation(
   session: SessionDescriptor | null | undefined,
 ): boolean {
   const exactCommand = (command ?? "").trim();
+  // ACP always starts an isolated provider session for an explicit fresh
+  // launch; unlike continuation, that does not depend on restore support or
+  // on any surviving opaque session reference.
+  if (exactCommand.startsWith("acp:")) {
+    return exactCommand.slice("acp:".length).trim().length > 0;
+  }
   return exactCommand !== "opencode" && canContinueProviderConversation(exactCommand, session);
 }
 
