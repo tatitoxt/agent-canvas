@@ -80,6 +80,8 @@ fn usage() -> ! {
            task export [--file F] [--events] [--board B]  export the visible plan as canonical JSON\n\
            thread show AGENT [--after N] [--limit N] [--thread ID]  read durable conversation events\n\
            thread clear AGENT --yes                    explicitly erase all of the agent's thread events\n\
+           acp probe --cmd \"gemini --acp\" [--cwd .] [--prompt T] [--restore new|load|resume]\n\
+                  [--session-id ID] [--permission reject|allow-once|allow-always] [--timeout N]\n\
            init [--dir .] [--force]  install the portable agent skill files\n\
            slack post --channel C --text T [--connector ID]\n\
            restore-database REPO_ROOT SNAPSHOT  restore SQLite while Canvas and canvasd are closed\n\
@@ -648,6 +650,34 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                 _ => usage(),
             }
         }
+        "acp" => {
+            let action = rest.first().map(String::as_str).unwrap_or_else(|| usage());
+            ensure!(
+                action == "probe",
+                "usage: canvasctl acp probe --cmd COMMAND"
+            );
+            let command = flag(rest, "--cmd").context("acp probe requires --cmd")?;
+            let timeout_secs = flag(rest, "--timeout")
+                .map(|value| value.parse::<u64>())
+                .transpose()
+                .context("--timeout must be seconds")?
+                .unwrap_or(60);
+            let report = crate::acp::probe_acp_agent(&crate::acp::AcpProbeOptions {
+                command,
+                cwd: Path::new(&flag(rest, "--cwd").unwrap_or_else(|| ".".into())).to_path_buf(),
+                prompt: flag(rest, "--prompt"),
+                restore: crate::acp::AcpRestoreMode::parse(
+                    &flag(rest, "--restore").unwrap_or_else(|| "new".into()),
+                )?,
+                session_id: flag(rest, "--session-id"),
+                permission: crate::acp::AcpPermissionPolicy::parse(
+                    &flag(rest, "--permission").unwrap_or_else(|| "reject".into()),
+                )?,
+                timeout: Duration::from_secs(timeout_secs.max(1)),
+            })
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         "agents" | "boards" => {
             let mut ws = connect().await?;
             let snap = wait_for(&mut ws, Duration::from_secs(10), |v| {
@@ -1138,6 +1168,50 @@ pub fn run_blocking(args: Vec<String>) -> Result<()> {
         .build()
         .context("failed to create canvasctl runtime")?;
     runtime.block_on(run(args))
+}
+
+#[cfg(all(test, unix))]
+mod acp_command_tests {
+    use super::run;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn acp_probe_command_roundtrips_a_fake_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("fake-acp.py");
+        std::fs::write(
+            &agent,
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    msg=json.loads(line)
+    method=msg.get('method')
+    def send(v):
+        sys.stdout.write(json.dumps(v)+'\n'); sys.stdout.flush()
+    if method=='initialize':
+        send({'jsonrpc':'2.0','id':msg['id'],'result':{'protocolVersion':1,'agentCapabilities':{}}})
+    elif method=='session/new':
+        send({'jsonrpc':'2.0','id':msg['id'],'result':{'sessionId':'cli-session'}})
+    elif method=='session/prompt':
+        send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'cli-session','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'ok'}}}})
+        send({'jsonrpc':'2.0','id':msg['id'],'result':{'stopReason':'end_turn'}})
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run(vec![
+            "acp".into(),
+            "probe".into(),
+            "--cmd".into(),
+            agent.to_string_lossy().to_string(),
+            "--cwd".into(),
+            dir.path().to_string_lossy().to_string(),
+            "--prompt".into(),
+            "hello".into(),
+        ])
+        .await
+        .unwrap();
+    }
 }
 
 #[cfg(test)]
