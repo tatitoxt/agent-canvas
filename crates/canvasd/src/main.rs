@@ -1958,7 +1958,11 @@ async fn handle_socket(
 
     // Fan-out task: broadcast events → socket (JSON for control, binary for PTY).
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(256);
-    let direct_control = handlers::agents::DirectControlTx::new(out_tx.clone());
+    // Correlated RPC replies are small but safety-relevant. Keep them off the
+    // PTY/broadcast queue so a terminal output burst cannot crowd out a spawn
+    // failure or controlled-capture error before the operator ever sees it.
+    let (direct_tx, mut direct_rx) = mpsc::channel::<Message>(256);
+    let direct_control = handlers::agents::DirectControlTx::new(direct_tx);
     let writer_state = state.clone();
     let writer_principal = principal.clone();
     tokio::spawn(async move {
@@ -2119,6 +2123,15 @@ async fn handle_socket(
 
     loop {
         tokio::select! {
+            biased;
+            direct = direct_rx.recv() => match direct {
+                Some(msg) => {
+                    if socket.send(msg).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
+            },
             _ = liveness.tick() => {
                 if awaiting_pong {
                     close_rate_limited_socket(&mut socket, "client stopped responding").await;

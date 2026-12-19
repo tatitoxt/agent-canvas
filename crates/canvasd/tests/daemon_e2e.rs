@@ -3190,6 +3190,56 @@ cp "__PNG__" "$out"
 }
 
 #[tokio::test]
+async fn web_preview_capture_failure_is_correlated_and_requester_direct() {
+    let missing = std::env::temp_dir().join(format!(
+        "canvasd-missing-controlled-browser-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let missing = missing.to_string_lossy().to_string();
+    let d = Daemon::start_with(&[("CANVAS_CONTROLLED_BROWSER", missing.as_str())]);
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("operator socket");
+    assert_eq!(
+        next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap()["type"],
+        "snapshot"
+    );
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"web_preview_capture",
+            "board_id":"main",
+            "url":"http://127.0.0.1:3100/preview",
+            "width":800,
+            "height":600,
+            "request_id":"capture-missing-browser"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "web_preview_capture_result" && m["request_id"] == "capture-missing-browser"
+    })
+    .await;
+    let result = seen
+        .iter()
+        .find(|m| m["type"] == "web_preview_capture_result")
+        .unwrap_or_else(|| panic!("capture failure result missing: {seen:?}"));
+    assert_eq!(result["success"], false, "{result}");
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("controlled browser is not executable"),
+        "{result}"
+    );
+    assert!(result["artifact_id"].is_null(), "{result}");
+}
+
+#[tokio::test]
 async fn agent_tokens_are_scoped_to_self_orchestration() {
     let d = Daemon::start();
     let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
