@@ -689,6 +689,43 @@ impl Store {
         self.thread_events_for_thread_tail_before(&thread.thread_id, before_seq, limit)
     }
 
+    /// Whether the active thread contains a completed model turn. Exact
+    /// provider operations need an existence proof, not a bounded display tail
+    /// where later noise could push the turn boundary out of view.
+    pub fn thread_has_model_message_scoped(&self, agent_id: &str) -> Result<bool> {
+        let Some(thread) = self.agent_thread(agent_id)? else {
+            return Ok(false);
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM thread_events WHERE thread_id = ?1 AND kind = 'model_message')",
+            [&thread.thread_id],
+            |row| row.get(0),
+        )
+        .map_err(Into::into)
+    }
+
+    /// Whether durable operator/model conversation exists at or after a
+    /// sequence boundary. This is an existence check over the whole active
+    /// thread; using a small display tail here can miss older conversation
+    /// after many receipt/tool/status rows.
+    pub fn thread_has_conversation_event_at_or_after_scoped(
+        &self,
+        agent_id: &str,
+        seq: i64,
+    ) -> Result<bool> {
+        let Some(thread) = self.agent_thread(agent_id)? else {
+            return Ok(false);
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM thread_events WHERE thread_id = ?1 AND seq >= ?2 AND kind IN ('operator_input', 'model_message'))",
+            params![thread.thread_id, seq],
+            |row| row.get(0),
+        )
+        .map_err(Into::into)
+    }
+
     /// Page one explicit thread, including archived bifurcation origins.
     pub fn thread_events_for_thread(
         &self,
@@ -1163,6 +1200,65 @@ mod tests {
         assert_eq!(before.events[0].body, "message 2");
         assert_eq!(before.events[1].body, "message 3");
         assert!(before.events.iter().all(|event| event.seq < cutoff));
+    }
+
+    #[test]
+    fn conversation_existence_checks_are_not_bounded_by_tail_noise() {
+        let (_dir, store) = store();
+        store
+            .agent_spawned(
+                "agent-exact",
+                "Agent",
+                "bash",
+                ".canvas-worktrees/agent-exact",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .append_thread_event(
+                "agent-exact",
+                "operator_input",
+                "operator",
+                "question",
+                None,
+                json!({}),
+            )
+            .unwrap();
+        store
+            .append_thread_event(
+                "agent-exact",
+                "model_message",
+                "agent",
+                "answer",
+                None,
+                json!({}),
+            )
+            .unwrap();
+        for index in 0..150 {
+            store
+                .append_thread_event(
+                    "agent-exact",
+                    "turn_status",
+                    "system",
+                    format!("noise {index}"),
+                    None,
+                    json!({}),
+                )
+                .unwrap();
+        }
+
+        assert!(store
+            .thread_has_model_message_scoped("agent-exact")
+            .unwrap());
+        assert!(store
+            .thread_has_conversation_event_at_or_after_scoped("agent-exact", 2)
+            .unwrap());
+        assert!(!store
+            .thread_has_conversation_event_at_or_after_scoped("agent-exact", 3)
+            .unwrap());
     }
 
     #[test]

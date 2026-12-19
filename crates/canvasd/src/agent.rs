@@ -3,7 +3,9 @@
 //! git worktree, so two agents never share a working directory.
 
 use crate::acp::AcpRestoreMode;
-use crate::acp_conversation::{AcpConversationEvent, AcpConversationService, AcpConversationStart};
+use crate::acp_conversation::{
+    AcpConversationEvent, AcpConversationService, AcpConversationStart, ExactForkHold,
+};
 use crate::acp_runtime::{AcpPermissionDecision, AcpPermissionKind};
 use crate::protocol::AcpPermissionRequestSnapshot;
 use anyhow::{Context, Result};
@@ -1410,16 +1412,22 @@ impl AgentManager {
         self.acp_service()?.cancel_prompt(agent_id)
     }
 
-    pub fn acp_prompt_active(&self, agent_id: &str) -> bool {
-        self.acp_service()
-            .map(|service| service.prompt_active(agent_id))
-            .unwrap_or(false)
-    }
-
     pub fn acp_fork_capable(&self, agent_id: &str) -> bool {
         self.acp_service()
             .map(|service| service.fork_capable(agent_id))
             .unwrap_or(false)
+    }
+
+    pub fn acp_try_begin_exact_fork(&self, agent_id: &str) -> Option<ExactForkHold> {
+        self.acp_service()
+            .ok()
+            .and_then(|service| service.try_begin_exact_fork(agent_id))
+    }
+
+    pub fn acp_mark_turn_durable(&self, agent_id: &str) {
+        if let Ok(service) = self.acp_service() {
+            service.mark_turn_durable(agent_id);
+        }
     }
 
     /// Claim the single ordered ACP event stream. Exactly one control-plane

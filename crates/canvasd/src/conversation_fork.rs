@@ -159,10 +159,7 @@ pub fn conversation_checkpoint_is_latest(
     let Some(before_seq) = before_seq else {
         return Ok(true);
     };
-    let data = store.thread_events_tail_before_scoped(agent_id, None, None, 100)?;
-    Ok(!data.events.iter().any(|event| {
-        (event.kind == "operator_input" || event.kind == "model_message") && event.seq >= before_seq
-    }))
+    Ok(!store.thread_has_conversation_event_at_or_after_scoped(agent_id, before_seq)?)
 }
 
 /// Whether the durable thread proves at least one completed model turn. ACP
@@ -170,26 +167,21 @@ pub fn conversation_checkpoint_is_latest(
 /// drafts, so this is the conservative boundary required for provider-native
 /// latest-state forking.
 pub fn conversation_has_finished_turn(store: &Store, agent_id: &str) -> Result<bool> {
-    let data = store.thread_events_tail_before_scoped(agent_id, None, None, 100)?;
-    Ok(data
-        .events
-        .iter()
-        .any(|event| event.kind == "model_message"))
+    store.thread_has_model_message_scoped(agent_id)
 }
 
 /// Resolve the provider session that can be copied exactly, or `None` when the
 /// honest path is the visible context seed. The caller supplies live runtime
 /// facts; durable checkpoint/session validation stays inside this module so the
-/// daemon and desktop shell cannot drift into different fork semantics.
+/// daemon and desktop shell cannot drift into different fork semantics. The
+/// caller must hold the live input boundary before invoking this validation.
 pub fn exact_provider_fork_source_session(
     store: &Store,
     agent_id: &str,
     before_seq: Option<i64>,
     fork_capable: bool,
-    prompt_active: bool,
 ) -> Result<Option<String>> {
     if !fork_capable
-        || prompt_active
         || !conversation_checkpoint_is_latest(store, agent_id, before_seq)?
         || !conversation_has_finished_turn(store, agent_id)?
     {
@@ -406,19 +398,15 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            exact_provider_fork_source_session(&store, "agent-fork", None, true, false).unwrap(),
+            exact_provider_fork_source_session(&store, "agent-fork", None, true).unwrap(),
             Some("provider-session".to_string())
         );
         assert_eq!(
-            exact_provider_fork_source_session(&store, "agent-fork", Some(3), true, false).unwrap(),
+            exact_provider_fork_source_session(&store, "agent-fork", Some(3), true).unwrap(),
             None
         );
         assert_eq!(
-            exact_provider_fork_source_session(&store, "agent-fork", None, false, false).unwrap(),
-            None
-        );
-        assert_eq!(
-            exact_provider_fork_source_session(&store, "agent-fork", None, true, true).unwrap(),
+            exact_provider_fork_source_session(&store, "agent-fork", None, false).unwrap(),
             None
         );
     }

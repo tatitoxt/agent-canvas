@@ -415,7 +415,9 @@ latest finished turn of a live `acp:` v1 runtime whose provider advertises
 provider session can be resumed or loaded from a fresh adapter process. Only
 after both steps succeed is the result reported as `fork_mode:
 "provider_exact"`; a fork/validation failure fails the operation instead of
-mislabeling seeded context. Provider-native history copies the provider's full
+mislabeling seeded context. While those two provider calls run, canvasd holds
+new ACP input on the source conversation so the copied boundary cannot move
+after eligibility was checked. Provider-native history copies the provider's full
 session state; the memory/setup exclusions below apply only to the seed. That
 history belongs to the provider session and is not replayed as old Canvas
 thread rows in the fork. Older checkpoints, active turns, PTY agents, and

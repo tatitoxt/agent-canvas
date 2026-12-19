@@ -2353,17 +2353,28 @@ fn fork_conversation(
         Ok(seed) => seed,
         Err(error) => return failure(error.to_string()),
     };
-    let exact_source_session_id =
+    let mut exact_fork_hold = state
+        .orchestrator
+        .agents
+        .acp_try_begin_exact_fork(&agent_id);
+    let exact_source_session_id = if exact_fork_hold.is_some() {
         match canvasd::conversation_fork::exact_provider_fork_source_session(
             &state.store,
             &agent_id,
             before_seq,
             state.orchestrator.agents.acp_fork_capable(&agent_id),
-            state.orchestrator.agents.acp_prompt_active(&agent_id),
         ) {
             Ok(session_id) => session_id,
-            Err(error) => return failure(error.to_string()),
-        };
+            Err(error) => {
+                return failure(error.to_string());
+            }
+        }
+    } else {
+        None
+    };
+    if exact_source_session_id.is_none() {
+        drop(exact_fork_hold.take());
+    }
     let (prompt, fork_mode) = if exact_source_session_id.is_some() {
         (
             canvasd::conversation_fork::render_exact_conversation_fork_prompt(

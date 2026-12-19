@@ -1698,20 +1698,26 @@ pub(crate) fn handle_fork_conversation(
             return;
         }
     };
-    let exact_source_session_id =
+    let mut exact_fork_hold = state.agents.acp_try_begin_exact_fork(&agent_id);
+    let exact_source_session_id = if exact_fork_hold.is_some() {
         match canvasd::conversation_fork::exact_provider_fork_source_session(
             &state.store,
             &agent_id,
             before_seq,
             state.agents.acp_fork_capable(&agent_id),
-            state.agents.acp_prompt_active(&agent_id),
         ) {
             Ok(session_id) => session_id,
             Err(error) => {
                 finish(false, None, String::new(), Some(error.to_string()), None);
                 return;
             }
-        };
+        }
+    } else {
+        None
+    };
+    if exact_source_session_id.is_none() {
+        drop(exact_fork_hold.take());
+    }
     let (prompt, fork_mode) = if exact_source_session_id.is_some() {
         (
             canvasd::conversation_fork::render_exact_conversation_fork_prompt(
@@ -1722,14 +1728,15 @@ pub(crate) fn handle_fork_conversation(
     } else {
         (seed.prompt, "context_seed")
     };
-    match fork_agent_copy(
+    let forked = fork_agent_copy(
         state,
         send_control,
         &agent_id,
         Some(prompt),
         seed.origin_thread_id,
         exact_source_session_id,
-    ) {
+    );
+    match forked {
         Ok((forked_id, output)) => finish(
             true,
             Some(forked_id),
