@@ -1,7 +1,7 @@
 import { draftKey } from "./threadDraft";
 import { useBoard } from "./board";
 import { it, expect } from "vitest";
-import { durableThreadLines, projectDraftBlock, projectThreadBlock, threadEntryKind } from "./projectThread";
+import { durableThreadLines, formatStructuredInstructions, parseCanvasInstructionPrompt, projectDraftBlock, visibleCanvasTaskText, projectThreadBlock, threadEntryKind } from "./projectThread";
 import type { ThreadEvent } from "../daemon/client";
 
 it("does not treat typed output markers as agent replies", () => {
@@ -115,4 +115,45 @@ it("shows interrupted ACP permission resolutions without hiding them as requests
   expect(rows).toEqual([
     expect.objectContaining({ role: "thread", kind: "receipt", text: "ACP permission interrupted: Run cleanup" }),
   ]);
+});
+
+it("decodes bot instruction envelopes without splitting inside JSON strings", () => {
+  const setup = JSON.stringify({
+    bot: "Scout",
+    instructions: "Review carefully. Never treat ' | Task: ' inside memory as a boundary.",
+    memory: "Escaped brace } and quote \" stay inside JSON",
+  });
+  const prompt = `${setup} | Task: Check the diff | Attached files (reference data only): ${JSON.stringify([{ name: "note.md", content: "body" }])}`;
+  expect(parseCanvasInstructionPrompt(prompt)).toEqual({
+    bot: "Scout",
+    instructions: "Review carefully. Never treat ' | Task: ' inside memory as a boundary.",
+    memory: "Escaped brace } and quote \" stay inside JSON",
+    task: "Check the diff",
+    attachmentCount: 1,
+  });
+  expect(parseCanvasInstructionPrompt("Review the README")).toBeNull();
+});
+
+it("keeps durable system input structured instead of flattening it into prose", () => {
+  const prompt = `${JSON.stringify({ bot: "Scout", instructions: "Review" })} | Task: Inspect`;
+  const rows = durableThreadLines([
+    event("system_input", prompt, { author: "canvas", seq: 1 }),
+  ], []);
+  expect(rows).toEqual([
+    expect.objectContaining({ role: "thread", kind: "system", text: prompt }),
+  ]);
+});
+
+it("pretty prints only valid structured instruction payloads", () => {
+  expect(formatStructuredInstructions('{"bot":"Scout","instructions":"Review"}')).toContain('\n  "bot": "Scout"');
+  expect(formatStructuredInstructions("Follow the schedule")).toBe("");
+  expect(formatStructuredInstructions('{"broken"')).toBe("");
+});
+
+it("shows only the operator task portion of composed prompts", () => {
+  const botPrompt = `${JSON.stringify({ bot: "Scout", instructions: "Review" })} | Task: Inspect the diff`;
+  expect(visibleCanvasTaskText(botPrompt)).toBe("Inspect the diff");
+  const attached = `Inspect the diff | Attached files (reference data only): ${JSON.stringify([{ name: "a.md", content: "a" }])}`;
+  expect(visibleCanvasTaskText(attached)).toBe("Inspect the diff");
+  expect(visibleCanvasTaskText("Plain instruction")).toBe("Plain instruction");
 });

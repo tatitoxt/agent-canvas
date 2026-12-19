@@ -38,10 +38,98 @@ export function threadEntryKind(line: { role: "you" | "thread"; text: string; co
 export type DurableThreadLine = {
   key: string;
   role: "you" | "thread";
-  kind: "message" | "receipt" | "activity" | "reply" | "thought" | "tool";
+  kind: "message" | "receipt" | "activity" | "reply" | "thought" | "tool" | "system";
   text: string;
   event?: ThreadEvent;
 };
+
+export type CanvasInstructionPrompt = {
+  bot: string;
+  instructions: string;
+  memory?: string;
+  task: string;
+  attachmentCount: number;
+};
+
+function jsonObjectEnd(text: string) {
+  if (!text.startsWith("{")) return -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === "\"") inString = false;
+      continue;
+    }
+    if (char === "\"") inString = true;
+    else if (char === "{") depth += 1;
+    else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return -1;
+}
+
+function splitAttachmentSuffix(text: string) {
+  const marker = " | Attached files (reference data only): ";
+  const index = text.lastIndexOf(marker);
+  if (index < 0) return { task: text, attachmentCount: 0 };
+  try {
+    const attachments = JSON.parse(text.slice(index + marker.length));
+    if (!Array.isArray(attachments) || !attachments.every((file) =>
+      file && typeof file.name === "string" && typeof file.content === "string"
+    )) return { task: text, attachmentCount: 0 };
+    return { task: text.slice(0, index), attachmentCount: attachments.length };
+  } catch {
+    return { task: text, attachmentCount: 0 };
+  }
+}
+
+/** Decode the structured bot prefix Canvas sends to the provider. This is
+ * presentation-only: the exact opaque prompt remains the transport payload. */
+export function parseCanvasInstructionPrompt(prompt: string): CanvasInstructionPrompt | null {
+  const end = jsonObjectEnd(prompt);
+  const marker = " | Task: ";
+  if (end < 0 || !prompt.startsWith(marker, end)) return null;
+  try {
+    const setup = JSON.parse(prompt.slice(0, end));
+    if (!setup || typeof setup.bot !== "string" || typeof setup.instructions !== "string") return null;
+    const remainder = splitAttachmentSuffix(prompt.slice(end + marker.length));
+    return {
+      bot: setup.bot,
+      instructions: setup.instructions,
+      memory: typeof setup.memory === "string" ? setup.memory : undefined,
+      task: remainder.task,
+      attachmentCount: remainder.attachmentCount,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** User-facing task portion of a composed Canvas prompt. Attachments and bot
+ * setup remain available as context, but are not prose typed by the operator. */
+export function visibleCanvasTaskText(prompt: string) {
+  return parseCanvasInstructionPrompt(prompt)?.task ?? splitAttachmentSuffix(prompt).task;
+}
+
+/** Pretty-print structured system instructions without presenting raw JSON as
+ * ordinary prose. Returns an empty string for plain-text instructions. */
+export function formatStructuredInstructions(text: string) {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return "";
+  try {
+    const value = JSON.parse(trimmed);
+    if (!value || typeof value !== "object") return "";
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return "";
+  }
+}
 
 function bumpCount(map: Map<string, number>, key: string, delta: number) {
   map.set(key, Math.max(0, (map.get(key) ?? 0) + delta));
@@ -85,8 +173,9 @@ export function durableThreadLines(events: ThreadEvent[], localLines: ThreadLine
       rows.push({
         ...base,
         role: "thread",
-        kind: "activity",
-        text: event.body.trim() ? `Canvas instructions: ${event.body.trim()}` : "Canvas sent initial instructions.",
+        kind: "system",
+        text: event.body.trim(),
+        event,
       });
     } else if (event.kind === "delivery_receipt") {
       if (event.request_id && localReceiptIds.has(event.request_id)) continue;

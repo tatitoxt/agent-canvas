@@ -176,7 +176,7 @@ export function TaskWindow({ id }: { id: string }) {
       {!agent && !task.agentId && <p>{task.text}</p>}
       {agent || task.agentId ? <div className="cv-projects cv-canvas-thread">
         <ProjectThread agent={agent ?? { id: task.agentId!, name: task.run }} canvas={canvas}
-          taskPrompt={task.text} provider={taskAgents.find(a => a.cmd === task.cli)?.label ?? task.cli} />
+          taskPrompt={taskPrompt(task)} provider={taskAgents.find(a => a.cmd === task.cli)?.label ?? task.cli} />
       </div>
         : expired ? <div role="status">Session unavailable. Check running agents before retrying.
           {!task.bot ? <button onClick={() => { setExpired(false); edit({ run: undefined, started: undefined, agentId: undefined }); }}>Return to draft</button>
