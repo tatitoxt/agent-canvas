@@ -878,6 +878,7 @@ print(len(raw), struct.unpack('>II', raw[16:24]))
     const imageEvidence = artifacts.getByTestId("artifact-image-preview");
     await expect(imageEvidence).toBeVisible({ timeout: 8_000 });
     await expect.poll(() => imageEvidence.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(100);
+    await artifacts.screenshot({ path: info.outputPath("controlled-capture-artifact-evidence.png") });
 
     await web.getByRole("button", { name: "send page to agent" }).evaluate((element: HTMLButtonElement) => element.click());
     await web.getByRole("menuitem", { name: new RegExp(name) }).evaluate((element: HTMLButtonElement) => element.click());

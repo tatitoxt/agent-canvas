@@ -598,8 +598,9 @@ export function ArtifactsPanel() {
     return (
             <div
               key={a.artifact_id}
-              style={{ margin: "0 4px 6px", padding: "9px 12px", borderRadius: 14, background: "var(--cv-glass-hi)", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}
+              style={{ margin: "0 4px 6px", padding: "9px 12px", borderRadius: 14, background: "var(--cv-glass-hi)", display: "flex", flexDirection: "column", gap: 6 }}
             >
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 10, width: "100%", minWidth: 0 }}>
               <span
                 style={{
                   flex: "none",
@@ -644,6 +645,8 @@ export function ArtifactsPanel() {
                   )}
                 </div>
               </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap", marginLeft: 32 }}>
               <button
                 title="Add to Board — pin as a card on the canvas"
                 style={{
@@ -669,7 +672,6 @@ export function ArtifactsPanel() {
                 }}
               >
                 <Icon name="pin" size={11} />
-                board
               </button>
               <button
                 title={vaultDir ? "save to your Obsidian vault (Canvas/Artifacts/<title>.md)" : "open a vault first — Library → Obsidian"}
@@ -720,6 +722,7 @@ export function ArtifactsPanel() {
               >
                 ×
               </button>
+              </div>
               {expanded === a.artifact_id && a.text && (
                 <div
                   data-artifact-preview
@@ -728,7 +731,7 @@ export function ArtifactsPanel() {
                     flexBasis: "100%",
                     maxHeight: 260,
                     overflowY: "auto",
-                    marginTop: 8,
+                    marginTop: 2,
                     padding: "8px 10px",
                     borderTop: "1px solid var(--cv-glass-edge)",
                     fontSize: "var(--cv-text-xs)",
