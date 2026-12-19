@@ -157,37 +157,47 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(hunkDelivery).toHaveCount(0);
 
     await review.locator("button[title='comment on line 1 of e2e-review.txt']").click();
-    await review.getByPlaceholder("comment on e2e-review.txt:1").fill("make this first line more explicit");
+    await review.getByPlaceholder("comment on e2e-review.txt:1").fill("make this first line more explicit about git push -f");
     await review.getByRole("button", { name: "queue comment" }).click();
     const tray = review.getByTestId("review-comment-tray");
     await expect(tray).toBeVisible();
     await expect(tray).toContainText("Review diff → amp");
     await expect(tray).toContainText("1 comment");
-    await expect(tray).toContainText("make this first line more explicit");
+    await expect(tray).toContainText("make this first line more explicit about git push -f");
     await expect(tray.getByRole("button", { name: "send comments" })).toBeEnabled();
 
     writeFileSync(resolve(worktree!, "e2e-review.txt"), "hello review updated\nsecond line\n");
     await review.locator("button[title^='reload diff']").click();
     await expect(review).toContainText("hello review updated", { timeout: 8_000 });
     await expect(tray).toContainText("stale", { timeout: 8_000 });
-    await expect(tray.getByRole("button", { name: "send comments" })).toBeDisabled();
-    await tray.getByRole("button", { name: "remove" }).click();
-    await expect(tray).toHaveCount(0);
+    await expect(tray.getByRole("button", { name: "send comments" })).toBeEnabled();
 
-    await review.locator("button[title='comment on line 1 of e2e-review.txt']").click();
-    await review.getByPlaceholder("comment on e2e-review.txt:1").fill("updated line needs git push -f explained");
-    await review.getByRole("button", { name: "queue comment" }).click();
-    await expect(review.getByTestId("review-comment-tray")).toBeVisible();
-    await review.getByRole("button", { name: "send comments" }).click();
-    const commentDelivery = page.getByRole("dialog", { name: "Confirm delivery" });
-    await expect(commentDelivery).toBeVisible();
-    await expect(commentDelivery).toContainText("diff comments");
-    await expect(commentDelivery).toContainText("1 comment across 1 file");
-    await expect(commentDelivery).toContainText("e2e-review.txt");
-    await expect(commentDelivery).toContainText("diff freshness");
-    await expect(commentDelivery).toContainText("bytes");
-    await commentDelivery.getByRole("button", { name: "Send comments" }).click();
-    await expect(commentDelivery).toHaveCount(0);
+    const openStaleOverride = async () => {
+      await tray.getByRole("button", { name: "send comments" }).click();
+      const commentDelivery = page.getByRole("dialog", { name: "Confirm delivery" });
+      await expect(commentDelivery).toBeVisible();
+      await expect(commentDelivery).toContainText("diff comments");
+      await expect(commentDelivery).toContainText("1 comment across 1 file");
+      await expect(commentDelivery).toContainText("e2e-review.txt");
+      await expect(commentDelivery).toContainText("diff freshness");
+      await expect(commentDelivery).toContainText("will be rechecked before sending");
+      await commentDelivery.getByRole("button", { name: "Send comments" }).click();
+      const staleDelivery = page.getByRole("dialog", { name: "Confirm delivery" });
+      await expect(staleDelivery).toBeVisible();
+      await expect(staleDelivery).toContainText("stale diff comments");
+      await expect(staleDelivery).toContainText("no longer matches the refreshed diff");
+      await expect(staleDelivery).toContainText("original quoted line as reference data");
+      return staleDelivery;
+    };
+
+    const cancelledStaleDelivery = await openStaleOverride();
+    await cancelledStaleDelivery.getByRole("button", { name: "Cancel" }).click();
+    await expect(cancelledStaleDelivery).toHaveCount(0);
+    await expect(page.getByTestId("global-approval-bar")).toHaveCount(0);
+
+    const staleDelivery = await openStaleOverride();
+    await staleDelivery.getByRole("button", { name: "Send anyway" }).click();
+    await expect(staleDelivery).toHaveCount(0);
     await expect(page.locator(".glass-pill").filter({ hasText: "held for approval" })).toBeVisible({ timeout: 4_000 });
 
     await review.locator("button[title='comment on line 2 of e2e-review.txt']").click();
@@ -240,7 +250,7 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(page.locator(".glass-pill").filter({ hasText: "1 review comment queued" })).toBeVisible({ timeout: 4_000 });
     const heldTray = review.getByTestId("review-comment-tray");
     await expect(heldTray).toContainText("second line can stay separate");
-    await expect(heldTray).not.toContainText("updated line needs git push -f explained");
+    await expect(heldTray).not.toContainText("make this first line more explicit about git push -f");
     await heldTray.getByRole("button", { name: "remove" }).click();
     await expect(heldTray).toHaveCount(0);
     await page.waitForTimeout(500);

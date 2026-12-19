@@ -62,6 +62,7 @@ export function ReviewPanel() {
   const [freshSendBaseline, setFreshSendBaseline] = useState<number | null>(null);
   const [conversationForkOpen, setConversationForkOpen] = useState(false);
   const [commentsConfirmOpen, setCommentsConfirmOpen] = useState(false);
+  const [staleConfirmOpen, setStaleConfirmOpen] = useState(false);
   const [diffDelivery, setDiffDelivery] = useState<DiffDelivery | null>(null);
 
   const trees = useMemo(
@@ -85,6 +86,7 @@ export function ReviewPanel() {
   useEffect(() => {
     setFreshSendBaseline(null);
     setCommentsConfirmOpen(false);
+    setStaleConfirmOpen(false);
     setDiffDelivery(null);
   }, [selectedId]);
 
@@ -126,10 +128,10 @@ export function ReviewPanel() {
     if (!selectedId) return;
     removeReviewComment(selectedId, commentId);
   }, [selectedId, removeReviewComment]);
-  const deliverInlineComments = useCallback(() => {
+  const deliverInlineComments = useCallback((allowStale = false) => {
     if (!selectedId || selectedComments.length === 0) return;
-    if (staleComments > 0) {
-      notify("review diff changed — remove or refresh stale comments before sending");
+    if (staleComments > 0 && !allowStale) {
+      setStaleConfirmOpen(true);
       return;
     }
     if (preparedComments.omittedCount > 0) {
@@ -149,10 +151,6 @@ export function ReviewPanel() {
   }, [selectedId, selectedComments, staleComments, preparedComments, sendAgentMessage, notify, selectedName, removeReviewComment]);
   const sendInlineComments = useCallback(() => {
     if (!selectedId || selectedComments.length === 0 || freshSendBaseline !== null) return;
-    if (staleComments > 0) {
-      notify("review diff changed — remove or refresh stale comments before sending");
-      return;
-    }
     if (preparedComments.omittedCount > 0) {
       notify("review comments are too large to send together; remove one or shorten them");
       return;
@@ -161,7 +159,7 @@ export function ReviewPanel() {
     // effect below delivers only after this agent's diff response arrives.
     setFreshSendBaseline(selectedDiffVersion);
     requestDiff(selectedId);
-  }, [selectedId, selectedComments.length, freshSendBaseline, staleComments, preparedComments.omittedCount, selectedDiffVersion, requestDiff, notify]);
+  }, [selectedId, selectedComments.length, freshSendBaseline, preparedComments.omittedCount, selectedDiffVersion, requestDiff, notify]);
   useEffect(() => {
     if (freshSendBaseline === null || selectedDiffVersion <= freshSendBaseline) return;
     setFreshSendBaseline(null);
@@ -175,6 +173,9 @@ export function ReviewPanel() {
     }, 6_000);
     return () => window.clearTimeout(timeout);
   }, [freshSendBaseline, notify]);
+  useEffect(() => {
+    if (staleConfirmOpen && staleComments === 0) setStaleConfirmOpen(false);
+  }, [staleConfirmOpen, staleComments]);
   const addToChat = useCallback((file: DiffFile, hunk?: DiffHunk) => {
     if (!selectedId || !selected) return;
     setDiffDelivery({
@@ -385,9 +386,9 @@ export function ReviewPanel() {
                 <button
                   type="button"
                   className="cv-mini-btn"
-                  disabled={!canChat || freshSendBaseline !== null || staleComments > 0 || preparedComments.omittedCount > 0}
+                  disabled={!canChat || freshSendBaseline !== null || preparedComments.omittedCount > 0}
                   title={staleComments > 0
-                    ? "the diff changed; remove stale comments before sending"
+                    ? "refresh the diff, then confirm whether stale references should be sent anyway"
                     : preparedComments.omittedCount > 0
                       ? "the batch is too large; remove or shorten comments"
                       : freshSendBaseline !== null
@@ -440,12 +441,34 @@ export function ReviewPanel() {
           `${preparedComments.includedCount} comment${preparedComments.includedCount === 1 ? "" : "s"} across ${new Set(selectedComments.map((comment) => comment.filePath)).size} file${new Set(selectedComments.map((comment) => comment.filePath)).size === 1 ? "" : "s"}`,
           ...[...new Set(selectedComments.map((comment) => comment.filePath))].slice(0, 4),
           "diff freshness: refreshed immediately before delivery",
+          ...(staleComments > 0 ? [`${staleComments} stale reference${staleComments === 1 ? "" : "s"} will be rechecked before sending`] : []),
         ]}
         excerpt={excerptDeliveryPayload(preparedComments.prompt)}
         confirmLabel="Send comments"
         close={() => setCommentsConfirmOpen(false)}
         confirm={() => {
           sendInlineComments();
+          return true;
+        }}
+      />
+    )}
+    {selected && staleConfirmOpen && selectedComments.length > 0 && (
+      <DeliveryConfirmDialog
+        kind="stale diff comments"
+        recipient={selected.name}
+        recipientDetail={`${selected.status}${selected.command ? ` · ${selected.command}` : ""}`}
+        origin={`outdated diff references · ${selected.branch ?? selected.worktree ?? selected.name}`}
+        bytes={preparedComments.bytes}
+        included={[
+          `${staleComments} stale reference${staleComments === 1 ? "" : "s"} no longer ${staleComments === 1 ? "matches" : "match"} the refreshed diff`,
+          "outdated comments keep their original quoted line as reference data",
+          "send only if the original line still gives enough context",
+        ]}
+        excerpt={excerptDeliveryPayload(preparedComments.prompt)}
+        confirmLabel="Send anyway"
+        close={() => setStaleConfirmOpen(false)}
+        confirm={() => {
+          deliverInlineComments(true);
           return true;
         }}
       />
