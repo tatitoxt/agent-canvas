@@ -550,6 +550,14 @@ for line in sys.stdin:
         path
     }
 
+    // Invoke the fixture through the interpreter instead of executing the
+    // just-written script in place. Parallel test runs can otherwise race the
+    // filesystem close/exec transition and fail before the ACP exchange with
+    // ETXTBSY, which tells us nothing about protocol behavior.
+    fn python_command(path: &Path) -> String {
+        format!("python3 {}", path.to_string_lossy())
+    }
+
     fn options(command: String, dir: &Path) -> AcpProbeOptions {
         AcpProbeOptions {
             command,
@@ -567,7 +575,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let agent = fake_agent(dir.path());
         let report = probe_acp_agent(&options(
-            format!("{} --ignored", agent.to_string_lossy()),
+            format!("{} --ignored", python_command(&agent)),
             dir.path(),
         ))
         .await
@@ -612,7 +620,7 @@ for line in sys.stdin:
     async fn allow_once_cancels_when_only_allow_always_is_offered() {
         let dir = tempfile::tempdir().unwrap();
         let agent = cancel_only_agent(dir.path());
-        let report = probe_acp_agent(&options(agent.to_string_lossy().to_string(), dir.path()))
+        let report = probe_acp_agent(&options(python_command(&agent), dir.path()))
             .await
             .unwrap();
         assert_eq!(report.stop_reason.as_deref(), Some("cancelled"));
@@ -625,7 +633,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let agent = fake_agent(dir.path());
         for restore in [AcpRestoreMode::Load, AcpRestoreMode::Resume] {
-            let mut opts = options(agent.to_string_lossy().to_string(), dir.path());
+            let mut opts = options(python_command(&agent), dir.path());
             opts.restore = restore;
             opts.session_id = Some("fake-session".into());
             opts.prompt = None;
@@ -640,7 +648,7 @@ for line in sys.stdin:
     async fn probe_auto_prefers_resume_and_reports_actual_restore_mode() {
         let dir = tempfile::tempdir().unwrap();
         let agent = fake_agent(dir.path());
-        let mut opts = options(agent.to_string_lossy().to_string(), dir.path());
+        let mut opts = options(python_command(&agent), dir.path());
         opts.restore = AcpRestoreMode::Auto;
         opts.session_id = Some("fake-session".into());
         opts.prompt = None;
@@ -667,7 +675,7 @@ for line in sys.stdin:
         )
         .unwrap();
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let error = probe_acp_agent(&options(agent.to_string_lossy().to_string(), dir.path()))
+        let error = probe_acp_agent(&options(python_command(&agent), dir.path()))
             .await
             .unwrap_err();
         let rendered = format!("{error:#}");

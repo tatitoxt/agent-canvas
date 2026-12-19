@@ -1200,6 +1200,9 @@ fn spawn_agent_inner(
             }
             let replacement_live = agents3.is_alive(&id);
             if !replacement_live {
+                if !fallback_started {
+                    let _ = store2.automation_run_agent_exited(&id);
+                }
                 let _ = store2.bot_run_agent_exited(&id, startup_error.as_deref());
             }
             let _ = store2.agent_status(&id, "exited");
@@ -3396,7 +3399,12 @@ fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) -> Vec<(
 
 /// Shared by the manual RunAutomation arm and the schedule ticker:
 /// spawn the automation's agent, mark its guardrails, stamp the run.
-fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, scheduled: bool) {
+fn run_automation_row(
+    state: &Arc<AppState>,
+    row: store::AutomationRow,
+    scheduled: bool,
+    preallocated_agent_id: Option<String>,
+) {
     let due = if scheduled { row.10.clone() } else { None };
     let (
         automation_id,
@@ -3411,8 +3419,25 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, schedule
         _,
         _,
     ) = row;
-    match spawn_agent(
+    let launch_agent_id = preallocated_agent_id.unwrap_or_else(canvasd::agent::new_agent_id);
+    if due.is_none() {
+        if let Err(error) = state.store.automation_manual_reserved(
+            &automation_id,
+            &launch_agent_id,
+            idle_secs,
+            &on_approval,
+        ) {
+            let _ = state.events.send(Event::Control(ServerMsg::Error {
+                agent_id: None,
+                message: format!("automation launch reservation failed: {error}"),
+            }));
+            return;
+        }
+    }
+    match spawn_agent_inner(
         state,
+        None,
+        Some(&launch_agent_id),
         &name,
         &command,
         ".",
@@ -3429,6 +3454,7 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, schedule
         // gate fires — and ride the fallback state, so a replacement keeps
         // the idle alert and approval policy of the original run.
         Some((idle_secs.max(0) as u64, on_approval == "deny")),
+        false,
         false,
         false,
     ) {
@@ -3558,6 +3584,11 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, schedule
                 {
                     warn!(error=%err,"automation failure receipt unavailable");
                 }
+            } else if let Err(err) = state
+                .store
+                .automation_manual_spawn_failed(&automation_id, &launch_agent_id)
+            {
+                warn!(error=%err,"manual automation failure receipt unavailable");
             }
             let _ = state.events.send(Event::Control(ServerMsg::Error {
                 agent_id: None,
@@ -4128,6 +4159,9 @@ async fn main() -> Result<()> {
             let auth2 = state.control_auth.clone();
             tokio::spawn(async move {
                 while let Some(id) = exit_rx.recv().await {
+                    if !agents2.is_alive(&id) {
+                        let _ = store2.automation_run_agent_exited(&id);
+                    }
                     let _ = store2.agent_status(&id, "exited");
                     agents2.clear_automation(&id);
                     auth2.revoke_agent(&id);
@@ -4341,8 +4375,11 @@ async fn main() -> Result<()> {
                     match store.automations_due() {
                         Ok(rows) => {
                             for row in rows {
-                                match store.automation_claim_tick(&row) {
-                                    Ok(true) => run_automation_row(&sched_state, row, true),
+                                let agent_id = canvasd::agent::new_agent_id();
+                                match store.automation_claim_tick_for_agent(&row, &agent_id) {
+                                    Ok(true) => {
+                                        run_automation_row(&sched_state, row, true, Some(agent_id))
+                                    }
                                     Ok(false) => (),
                                     Err(e) => warn!(error=%e,"automation reservation failed"),
                                 }

@@ -3101,7 +3101,7 @@ fn run_automation(
         .automation_row(&automation_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "no such automation".to_string())?;
-    run_automation_row(&app, &state, row, false)
+    run_automation_row(&app, &state, row, false, None)
 }
 
 /// Shared by the manual run_automation command and the schedule ticker.
@@ -3110,6 +3110,7 @@ fn run_automation_row(
     state: &CanvasState,
     row: canvasd::store::AutomationRow,
     scheduled: bool,
+    preallocated_agent_id: Option<String>,
 ) -> Result<String, String> {
     let due = if scheduled { row.10.clone() } else { None };
     let (
@@ -3125,9 +3126,17 @@ fn run_automation_row(
         _,
         _,
     ) = row;
+    let launch_agent_id = preallocated_agent_id.unwrap_or_else(canvasd::agent::new_agent_id);
+    if due.is_none() {
+        state
+            .store
+            .automation_manual_reserved(&automation_id, &launch_agent_id, idle_secs, &on_approval)
+            .map_err(|error| format!("automation launch reservation failed: {error}"))?;
+    }
     let (id, run_board, ready) = state
         .orchestrator
-        .spawn(
+        .spawn_fresh_with_id(
+            &launch_agent_id,
             &name,
             &command,
             ".",
@@ -3152,6 +3161,11 @@ fn run_automation_row(
                 if let Err(e) = state.store.automation_record_tick(&automation_id, at, None) {
                     eprintln!("automation failure receipt unavailable {e}");
                 }
+            } else if let Err(e) = state
+                .store
+                .automation_manual_spawn_failed(&automation_id, &launch_agent_id)
+            {
+                eprintln!("manual automation failure receipt unavailable {e}");
             }
         })?;
     let receipt = match due {
@@ -5430,6 +5444,7 @@ fn restore_native_sessions(
                         });
                     }
                     if !replacement_live {
+                        let _ = exit_core.store.automation_run_agent_exited(&id);
                         let _ = exit_core
                             .store
                             .bot_run_agent_exited(&id, startup_error.as_deref());
@@ -6109,8 +6124,18 @@ fn main() {
                         match state.store.automations_due() {
                             Ok(rows) => {
                                 for row in rows {
-                                    let result = match state.store.automation_claim_tick(&row) {
-                                        Ok(true) => run_automation_row(&handle, &state, row, true),
+                                    let agent_id = canvasd::agent::new_agent_id();
+                                    let result = match state
+                                        .store
+                                        .automation_claim_tick_for_agent(&row, &agent_id)
+                                    {
+                                        Ok(true) => run_automation_row(
+                                            &handle,
+                                            &state,
+                                            row,
+                                            true,
+                                            Some(agent_id),
+                                        ),
                                         Ok(false) => continue,
                                         Err(e) => Err(e.to_string()),
                                     };

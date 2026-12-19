@@ -61,7 +61,7 @@ pub(crate) fn handle_run_automation(
     automation_id: String,
 ) {
     match state.store.automation_row(&automation_id) {
-        Ok(Some(row)) => run_automation_row(state, row, false),
+        Ok(Some(row)) => run_automation_row(state, row, false, None),
         Ok(None) => send_control(ServerMsg::Error {
             agent_id: None,
             message: "no such automation".into(),

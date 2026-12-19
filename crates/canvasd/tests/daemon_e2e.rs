@@ -1448,6 +1448,292 @@ async fn restart_restores_automation_guardrails_for_reattached_agent() {
         !seen.iter().any(|m| m["type"] == "needs_approval"),
         "restored deny guardrail must not degrade to an operator approval: {seen:?}"
     );
+    assert_eq!(automation_tick_state(&d.repo, &agent_id), "started");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn automation_process_exit_records_ended_transport_state() {
+    let d = Daemon::start();
+    install_fake_clis(&d.home, &[("quickexit", "#!/bin/sh\nexit 0\n".to_string())]);
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _ = next_ctrl(&mut ws, Duration::from_secs(5)).await;
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "create_automation",
+            "name": "quick-exit-automation",
+            "prompt": "",
+            "command": "quickexit",
+            "workspace_id": null,
+            "permission": "supervised",
+            "idle_secs": 10,
+            "on_approval": "deny"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "automation_saved"
+    })
+    .await;
+    let automation_id = seen
+        .iter()
+        .find(|m| m["type"] == "automation_saved")
+        .unwrap()["automation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({"cmd":"run_automation","automation_id":automation_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen.iter().find(|m| m["type"] == "spawned").unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    assert!(
+        automation_tick_state_becomes(&d.repo, &agent_id, "ended", Duration::from_secs(6)).await,
+        "final automation process exit must close the occurrence as transport-ended"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pausing_schedule_keeps_running_automation_process_alive() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _ = next_ctrl(&mut ws, Duration::from_secs(5)).await;
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "create_automation",
+            "name": "pause-during-run",
+            "prompt": "",
+            "command": "bash",
+            "workspace_id": null,
+            "permission": "supervised",
+            "idle_secs": 10,
+            "on_approval": "deny",
+            "interval_secs": 3600
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "automation_saved"
+    })
+    .await;
+    let automation_id = seen
+        .iter()
+        .find(|m| m["type"] == "automation_saved")
+        .unwrap()["automation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({"cmd":"run_automation","automation_id":automation_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen.iter().find(|m| m["type"] == "spawned").unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    ws.send(Message::Text(
+        json!({"cmd":"set_automation_enabled","automation_id":automation_id,"enabled":false})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "automation_saved" && m["automation"]["id"] == automation_id
+    })
+    .await;
+    let saved = seen
+        .iter()
+        .find(|m| m["type"] == "automation_saved" && m["automation"]["id"] == automation_id)
+        .expect("pause acknowledgement");
+    assert!(saved["automation"]["next_run_at"].is_null());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let db = rusqlite::Connection::open(d.repo.join(".canvas/board.db")).unwrap();
+    let status: String = db
+        .query_row(
+            "SELECT status FROM agents WHERE id=?1",
+            [agent_id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_ne!(
+        status, "exited",
+        "pausing a schedule must not kill its active run"
+    );
+    drop(db);
+    assert_eq!(automation_tick_state(&d.repo, &agent_id), "started");
+
+    ws.send(Message::Text(
+        json!({"cmd":"kill_agent","agent_id":agent_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn manual_automation_spawn_failure_preserves_prelinked_correlation() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _ = next_ctrl(&mut ws, Duration::from_secs(5)).await;
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "create_automation",
+            "name": "missing-workspace-automation",
+            "prompt": "",
+            "command": "bash",
+            "workspace_id": "missing-workspace",
+            "permission": "supervised",
+            "idle_secs": 10,
+            "on_approval": "deny"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "automation_saved"
+    })
+    .await;
+    let automation_id = seen
+        .iter()
+        .find(|m| m["type"] == "automation_saved")
+        .unwrap()["automation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({"cmd":"run_automation","automation_id":automation_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let _ = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "error").await;
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let row: Option<(String, String, String)> = rusqlite::Connection::open(
+            d.repo.join(".canvas/board.db"),
+        )
+        .unwrap()
+        .query_row(
+            "SELECT state,due_at,agent_id FROM automation_ticks WHERE automation_id=?1 ORDER BY rowid DESC LIMIT 1",
+            [automation_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .ok();
+        if let Some((state, due, agent)) = row {
+            if state == "spawn_failed" {
+                assert_eq!(due, format!("manual:{agent}"));
+                assert!(!agent.is_empty());
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "manual launch failure must reconcile its prelinked reservation"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_marks_unspawned_reserved_automation_tick_interrupted() {
+    let mut d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _ = next_ctrl(&mut ws, Duration::from_secs(5)).await;
+    ws.send(Message::Text(
+        json!({
+            "cmd": "create_automation",
+            "name": "orphaned-reservation",
+            "prompt": "",
+            "command": "bash",
+            "workspace_id": null,
+            "permission": "supervised",
+            "idle_secs": 10,
+            "on_approval": "deny",
+            "interval_secs": 3600
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "automation_saved"
+    })
+    .await;
+    let automation_id = seen
+        .iter()
+        .find(|m| m["type"] == "automation_saved")
+        .unwrap()["automation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drop(ws);
+
+    // Durable shape left by a host/daemon crash after the transactional
+    // claim but before the spawn worker could create or receipt a PTY.
+    rusqlite::Connection::open(d.repo.join(".canvas/board.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO automation_ticks(automation_id,due_at,agent_id) VALUES(?1,'2020-01-01 00:00:00','orphaned-worker')",
+            [automation_id.as_str()],
+        )
+        .unwrap();
+    d.restart();
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("restart ws connect");
+    let _ = collect_until(&mut ws, Duration::from_secs(4), |m| m["type"] == "snapshot").await;
+    let (state, agent): (String, Option<String>) = rusqlite::Connection::open(d.repo.join(".canvas/board.db"))
+        .unwrap()
+        .query_row(
+            "SELECT state,agent_id FROM automation_ticks WHERE automation_id=?1 AND due_at='2020-01-01 00:00:00'",
+            [automation_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(state, "interrupted");
+    assert_eq!(agent.as_deref(), Some("orphaned-worker"));
 }
 
 /// Chain fallback end-to-end: a workspace chain of fake CLIs where `claude`
@@ -1876,6 +2162,35 @@ async fn workspace_with_chain(ws: &mut Ws, d: &Daemon, chain: &[&str]) -> String
     ws_id
 }
 
+#[cfg(unix)]
+fn automation_tick_state(repo: &std::path::Path, agent_id: &str) -> String {
+    rusqlite::Connection::open(repo.join(".canvas/board.db"))
+        .unwrap()
+        .query_row(
+            "SELECT state FROM automation_ticks WHERE agent_id=?1 ORDER BY rowid DESC LIMIT 1",
+            [agent_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[cfg(unix)]
+async fn automation_tick_state_becomes(
+    repo: &std::path::Path,
+    agent_id: &str,
+    expected: &str,
+    timeout: Duration,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if automation_tick_state(repo, agent_id) == expected {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
 /// Poll a file for `needle` until the deadline — the fake-CLI marker files
 /// are written from inside PTYs, so timing is inherently asynchronous.
 #[cfg(unix)]
@@ -1982,6 +2297,11 @@ async fn automation_fallback_keeps_prompt_and_guardrails() {
         .unwrap_or_else(|| panic!("automation must fall back to codex; saw {seen:?}"));
     assert_eq!(replacement["command"].as_str().unwrap_or(""), "codex");
     let replacement_id = replacement["agent_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        automation_tick_state(&d.repo, &replacement_id),
+        "started",
+        "fallback must move the active automation occurrence instead of closing it"
+    );
 
     // Prompt intact: although the original write landed in a dead-end
     // buffer, the fallback-state copy survives writes, so the replacement

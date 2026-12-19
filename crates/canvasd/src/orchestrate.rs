@@ -624,6 +624,47 @@ impl Orchestrator {
         )
     }
 
+    /// Spawn a fresh agent with a caller-chosen identity while preserving the
+    /// normal fallback chain. Automation reservations use this so the durable
+    /// occurrence is correlated before the PTY can survive a host crash.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_fresh_with_id(
+        &self,
+        agent_id: &str,
+        name: &str,
+        command: &str,
+        cwd: &str,
+        workspace_id: Option<&str>,
+        permission: &str,
+        board_id: Option<&str>,
+        account_id: Option<&str>,
+        initial_input: Option<&str>,
+        bot_task_id: Option<&str>,
+        chain_override: Option<Vec<String>>,
+        automation: Option<(u64, bool)>,
+        allow_bot_linkage: bool,
+        plan_launch: bool,
+    ) -> Result<(String, Option<String>, RegistrationGate), String> {
+        self.spawn_internal(
+            None,
+            Some(agent_id),
+            name,
+            command,
+            cwd,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            initial_input,
+            bot_task_id,
+            chain_override,
+            automation,
+            allow_bot_linkage,
+            plan_launch,
+            false,
+        )
+    }
+
     /// Spawn a fresh agent using an identity/worktree reserved before launch.
     /// The id must come from `AgentManager::prepare_worktree`; callers use
     /// this when files must be copied into the target before the process can
@@ -1199,6 +1240,9 @@ impl Orchestrator {
                 // credential now, so the old PTY's death must not revoke it.
                 let replacement_live = watcher.agents.is_alive(&id);
                 if !replacement_live {
+                    if !fell_back {
+                        let _ = watcher.store.automation_run_agent_exited(&id);
+                    }
                     let _ = watcher
                         .store
                         .bot_run_agent_exited(&id, startup_error.as_deref());
@@ -2252,6 +2296,108 @@ mod resume_tests {
 
         assert!(!error.is_empty());
         assert_eq!(store.agents_snapshot().unwrap()[0].4, "exited");
+    }
+
+    #[tokio::test]
+    async fn native_watcher_marks_final_automation_process_exit_ended() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-m", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .automation_created(
+                "native-automation",
+                "automation",
+                "check",
+                "bash -c 'exit 0'",
+                None,
+                "supervised",
+                5,
+                "deny",
+                Some(60),
+            )
+            .unwrap();
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator =
+            Orchestrator::new(store.clone(), agents, root.clone(), tokio_task_spawner());
+        let preallocated_id = "native-automation-worker";
+        store
+            .automation_manual_reserved("native-automation", preallocated_id, 5, "deny")
+            .unwrap();
+        let (agent_id, _, ready) = orchestrator
+            .spawn_fresh_with_id(
+                preallocated_id,
+                "automation",
+                "bash -c 'exit 0'",
+                ".",
+                None,
+                "supervised",
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some((5, true)),
+                false,
+                false,
+            )
+            .unwrap();
+        assert_eq!(agent_id, preallocated_id);
+        store
+            .automation_manual_started("native-automation", &agent_id, 5, "deny")
+            .unwrap();
+        let _ = ready.send(());
+
+        let db_path = root.join(".canvas/board.db");
+        let mut ended = false;
+        for _ in 0..100 {
+            let state: String = rusqlite::Connection::open(&db_path)
+                .unwrap()
+                .query_row(
+                    "SELECT state FROM automation_ticks WHERE agent_id=?1",
+                    [agent_id.as_str()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if state == "ended" {
+                ended = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(
+            ended,
+            "native watcher must close the final automation process as ended"
+        );
     }
 
     #[tokio::test]

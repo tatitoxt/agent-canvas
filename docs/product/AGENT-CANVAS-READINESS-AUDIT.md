@@ -61,7 +61,7 @@
 | Loops (recurring/idle/match triggers) | https://www.symvibe.com/docs/loops | `LoopsPanel.tsx`, `store.rs` loops (interval/idle/match) | ✅ | med | — |
 | Self-retiring loop goals | https://www.symvibe.com/docs/loops | triggers exist; no goal-met exit check found | 🟡 | low | P2 |
 | Automations (saved guardrailed runs) | https://deska.dev/automations | `AutomationsPanel.tsx`, `store.rs` automations (`idle_secs`, `on_approval`, `interval_secs`) | ✅ | med | — |
-| Automation run history/analytics | https://deska.dev/automations | `automation_ran` (`store.rs:929-939`) stamps only `last_run_at`/`next_run_at` — no per-run rows, so no timeline/success-rate possible | 🟡 | low | P2 |
+| Automation run history/analytics | https://deska.dev/automations | `automation_ticks` now keeps durable per-occurrence transport rows (`reserved/started/ended/spawn_failed/interrupted`), but there is still no user-facing timeline or success-rate analytics | 🟡 | low | P2 |
 | Team/role grouping | https://www.symvibe.com/docs/teams | `TeamBuilder.tsx`, orchestrator group targets (PR #119 `b540cb4`) | ✅ | med | — |
 | Dex sees/acts on panels (toolbox) | https://deska.dev/ask-deska | Dex is a board-local command parser, not an LLM with panel awareness | 🟡 | med | P2 |
 | Hosted planner fallback | https://www.symvibe.com/docs/orders | none — fully local parser (by design, local-first) | ❌ | low | P2 |
