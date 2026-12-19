@@ -127,6 +127,46 @@ pub struct PreparedSession {
     pub descriptor: SessionDescriptor,
 }
 
+/// A conservative explicit-model invocation: `<cli> --model <id>` or
+/// `<cli> --model=<id>`, with no other arguments. The allowed id shape mirrors
+/// the task composer's validation, so arbitrary shell text never becomes a
+/// provider invocation just because it contains the words `--model`.
+pub fn explicit_model(command: &str) -> Option<&str> {
+    let parts: Vec<&str> = command.split_whitespace().collect();
+    let model = match parts.as_slice() {
+        [_, "--model", model] => *model,
+        [_, flag] => flag.strip_prefix("--model=")?,
+        _ => return None,
+    };
+    let valid = !model.is_empty()
+        && model.len() <= 96
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && model
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric());
+    valid.then_some(model)
+}
+
+fn model_args(command: &str) -> String {
+    explicit_model(command)
+        .map(|model| format!(" --model {model}"))
+        .unwrap_or_default()
+}
+
+fn provider_invocation<'a>(command: &'a str, cli: &str) -> Option<&'a str> {
+    let trimmed = command.trim();
+    if trimmed == cli
+        || (explicit_model(trimmed).is_some() && crate::chain::command_cli(trimmed) == cli)
+    {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
 /// Bind exact provider invocations to a host-generated ID or a documented
 /// provider continuation strategy.
 pub fn prepare_session(command: &str) -> Option<PreparedSession> {
@@ -150,60 +190,64 @@ pub fn prepare_session(command: &str) -> Option<PreparedSession> {
             },
         });
     }
-    match trimmed {
-        "claude" => {
-            let id = uuid::Uuid::new_v4().to_string();
-            Some(PreparedSession {
-                launch_command: format!("claude --session-id {id}"),
-                display_command: "claude".to_string(),
-                descriptor: SessionDescriptor {
-                    provider: "claude-code".to_string(),
-                    adapter_version: 1,
-                    session_id: Some(id),
-                    strategy: "explicit-id".to_string(),
-                },
-            })
-        }
-        // Codex writes session history under CODEX_HOME and filters --last
-        // by the current working directory. Each Canvas agent has a stable,
-        // dedicated worktree, so this resumes its latest conversation without
-        // allowing one board node to select another node's session.
-        "codex" => Some(PreparedSession {
-            launch_command: "codex".to_string(),
-            display_command: "codex".to_string(),
+    if let Some(invocation) = provider_invocation(trimmed, "claude") {
+        let id = uuid::Uuid::new_v4().to_string();
+        return Some(PreparedSession {
+            launch_command: format!("claude{} --session-id {id}", model_args(invocation)),
+            display_command: invocation.to_string(),
+            descriptor: SessionDescriptor {
+                provider: "claude-code".to_string(),
+                adapter_version: 1,
+                session_id: Some(id),
+                strategy: "explicit-id".to_string(),
+            },
+        });
+    }
+    // Codex writes session history under CODEX_HOME and filters --last
+    // by the current working directory. Each Canvas agent has a stable,
+    // dedicated worktree, so this resumes its latest conversation without
+    // allowing one board node to select another node's session.
+    if let Some(invocation) = provider_invocation(trimmed, "codex") {
+        return Some(PreparedSession {
+            launch_command: invocation.to_string(),
+            display_command: invocation.to_string(),
             descriptor: SessionDescriptor {
                 provider: "codex".to_string(),
                 adapter_version: 1,
                 session_id: None,
                 strategy: "continue-last-in-cwd".to_string(),
             },
-        }),
-        // OpenCode only exposes provider-level continuation. Record that
-        // explicitly so clients never describe it as exact restoration.
-        "opencode" => Some(PreparedSession {
-            launch_command: "opencode".to_string(),
-            display_command: "opencode".to_string(),
+        });
+    }
+    // OpenCode only exposes provider-level continuation. Record that
+    // explicitly so clients never describe it as exact restoration.
+    if let Some(invocation) = provider_invocation(trimmed, "opencode") {
+        return Some(PreparedSession {
+            launch_command: invocation.to_string(),
+            display_command: invocation.to_string(),
             descriptor: SessionDescriptor {
                 provider: "opencode".to_string(),
                 adapter_version: 1,
                 session_id: None,
                 strategy: "continue-latest".to_string(),
             },
-        }),
-        // Gemini CLI scopes automatic sessions to the current project. Each
-        // Canvas agent has a stable worktree, isolating `latest` per node.
-        "gemini" => Some(PreparedSession {
-            launch_command: "gemini".to_string(),
-            display_command: "gemini".to_string(),
+        });
+    }
+    // Gemini CLI scopes automatic sessions to the current project. Each
+    // Canvas agent has a stable worktree, isolating `latest` per node.
+    if let Some(invocation) = provider_invocation(trimmed, "gemini") {
+        return Some(PreparedSession {
+            launch_command: invocation.to_string(),
+            display_command: invocation.to_string(),
             descriptor: SessionDescriptor {
                 provider: "gemini-cli".to_string(),
                 adapter_version: 1,
                 session_id: None,
                 strategy: "continue-latest-in-cwd".to_string(),
             },
-        }),
-        _ => None,
+        });
     }
+    None
 }
 
 /// Opaque provider session reference eligible for an ACP auto-restore attempt.
@@ -254,23 +298,23 @@ pub fn resume_session_command(
             return Some(command.trim().to_string());
         }
         return match (session.provider.as_str(), session.strategy.as_str()) {
-            ("claude-code", "explicit-id") => session
-                .session_id
-                .as_deref()
-                .filter(|id| uuid::Uuid::parse_str(id).is_ok())
-                .map(|id| format!("claude --resume {id}")),
-            ("opencode", "continue-latest") if command.trim() == "opencode" => {
-                Some("opencode --mini --continue".to_string())
+            ("claude-code", "explicit-id") => {
+                provider_invocation(command, "claude")?;
+                session
+                    .session_id
+                    .as_deref()
+                    .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+                    .map(|id| format!("claude{} --resume {id}", model_args(command)))
             }
-            ("codex", "continue-last-in-cwd")
-                if command.trim() == "codex" && session.session_id.is_none() =>
-            {
-                Some("codex resume --last".to_string())
+            ("opencode", "continue-latest") => provider_invocation(command, "opencode")
+                .map(|_| format!("opencode{} --mini --continue", model_args(command))),
+            ("codex", "continue-last-in-cwd") if session.session_id.is_none() => {
+                provider_invocation(command, "codex")
+                    .map(|_| format!("codex{} resume --last", model_args(command)))
             }
-            ("gemini-cli", "continue-latest-in-cwd")
-                if command.trim() == "gemini" && session.session_id.is_none() =>
-            {
-                Some("gemini --resume latest".to_string())
+            ("gemini-cli", "continue-latest-in-cwd") if session.session_id.is_none() => {
+                provider_invocation(command, "gemini")
+                    .map(|_| format!("gemini{} --resume latest", model_args(command)))
             }
             _ => None,
         };
@@ -311,7 +355,8 @@ mod tests {
 
     #[test]
     fn binds_exact_codex_command_to_latest_session_in_its_worktree() {
-        assert!(prepare_session("codex --model gpt-6.2").is_none());
+        assert!(prepare_session("codex --model gpt-6.2 --verbose").is_none());
+        assert!(prepare_session("codex --model bad model").is_none());
         let prepared = prepare_session("codex").unwrap();
         assert_eq!(prepared.launch_command, "codex");
         assert_eq!(prepared.display_command, "codex");
@@ -331,14 +376,25 @@ mod tests {
             })
         )
         .is_none());
-        assert!(
-            resume_session_command("codex --model gpt-6.2", Some(&prepared.descriptor)).is_none()
+        assert_eq!(
+            resume_session_command("codex --model gpt-6.2", Some(&prepared.descriptor)),
+            Some("codex --model gpt-6.2 resume --last".to_string())
+        );
+        let modeled = prepare_session("codex --model gpt-6.2").unwrap();
+        assert_eq!(modeled.launch_command, "codex --model gpt-6.2");
+        assert_eq!(modeled.descriptor.provider, "codex");
+        assert_eq!(modeled.descriptor.strategy, "continue-last-in-cwd");
+        let inline = prepare_session("codex --model=gpt-6.2").unwrap();
+        assert_eq!(inline.launch_command, "codex --model=gpt-6.2");
+        assert_eq!(
+            resume_session_command("codex --model=gpt-6.2", Some(&inline.descriptor)),
+            Some("codex --model gpt-6.2 resume --last".to_string())
         );
     }
 
     #[test]
     fn binds_exact_gemini_command_to_latest_session_in_its_worktree() {
-        assert!(prepare_session("gemini --model gemini-2.5-pro").is_none());
+        assert!(prepare_session("gemini --model gemini-2.5-pro --verbose").is_none());
         let prepared = prepare_session("gemini").unwrap();
         assert_eq!(prepared.launch_command, "gemini");
         assert_eq!(prepared.display_command, "gemini");
@@ -358,11 +414,13 @@ mod tests {
             })
         )
         .is_none());
-        assert!(resume_session_command(
-            "gemini --model gemini-2.5-pro",
-            Some(&prepared.descriptor)
-        )
-        .is_none());
+        assert_eq!(
+            resume_session_command("gemini --model gemini-2.5-pro", Some(&prepared.descriptor)),
+            Some("gemini --model gemini-2.5-pro --resume latest".to_string())
+        );
+        let modeled = prepare_session("gemini --model gemini-2.5-pro").unwrap();
+        assert_eq!(modeled.launch_command, "gemini --model gemini-2.5-pro");
+        assert_eq!(modeled.descriptor.provider, "gemini-cli");
     }
 
     #[test]
@@ -375,6 +433,16 @@ mod tests {
         assert_eq!(
             resume_session_command("claude", Some(&prepared.descriptor)),
             Some(format!("claude --resume {id}"))
+        );
+        let modeled = prepare_session("claude --model sonnet").unwrap();
+        let modeled_id = modeled.descriptor.session_id.as_deref().unwrap();
+        assert_eq!(
+            modeled.launch_command,
+            format!("claude --model sonnet --session-id {modeled_id}")
+        );
+        assert_eq!(
+            resume_session_command("claude --model sonnet", Some(&modeled.descriptor)),
+            Some(format!("claude --model sonnet --resume {modeled_id}"))
         );
         assert!(resume_session_command(
             "claude",
@@ -472,7 +540,7 @@ mod tests {
 
     #[test]
     fn binds_exact_opencode_command_to_provider_continuation() {
-        assert!(prepare_session("opencode --model x").is_none());
+        assert!(prepare_session("opencode --model x --verbose").is_none());
         let prepared = prepare_session("opencode").unwrap();
         assert_eq!(prepared.launch_command, "opencode");
         assert_eq!(prepared.descriptor.provider, "opencode");
@@ -488,6 +556,12 @@ mod tests {
         assert_eq!(
             resume_session_command("opencode", Some(&prepared.descriptor)),
             Some("opencode --mini --continue".to_string())
+        );
+        let modeled = prepare_session("opencode --model x").unwrap();
+        assert_eq!(modeled.launch_command, "opencode --model x");
+        assert_eq!(
+            resume_session_command("opencode --model x", Some(&modeled.descriptor)),
+            Some("opencode --model x --mini --continue".to_string())
         );
     }
 

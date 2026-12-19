@@ -781,9 +781,19 @@ impl Orchestrator {
             }
         };
         // Named account: per-account config dir so several sign-ins of the
-        // same CLI coexist.
-        let pty_env: Vec<(String, String)> = account_id
-            .and_then(|a| self.store.account_record(a).ok().flatten())
+        // same CLI coexist. A referenced account that disappeared must fail
+        // closed; silently launching the CLI's default account would violate
+        // the operator's account selection.
+        let account = match account_id {
+            Some(id) => Some(
+                self.store
+                    .account_record(id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "account no longer exists".to_string())?,
+            ),
+            None => None,
+        };
+        let pty_env: Vec<(String, String)> = account
             .and_then(|(cli, _label, dir, env)| {
                 let abs = self.repo_root.join(&dir);
                 let _ = std::fs::create_dir_all(&abs);
@@ -817,8 +827,18 @@ impl Orchestrator {
         // Fallback chain: sync spawn failures (missing binary, bad exec) retry
         // with the next CLI; early PTY deaths retry from the exit watcher.
         let configured = workspace_id.and_then(|w| self.store.workspace_chain(w).ok().flatten());
-        let chain =
-            chain_override.unwrap_or_else(|| chain_for_spawn(configured, command_cli(command)));
+        let chain = chain_override.unwrap_or_else(|| {
+            if account_id.is_some() || crate::cli_session::explicit_model(command).is_some() {
+                let cli = command_cli(command);
+                if cli.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![cli.to_string()]
+                }
+            } else {
+                chain_for_spawn(configured, command_cli(command))
+            }
+        });
         let acp_session_id = if restore_provider_session {
             existing_id
                 .and_then(|id| self.store.agent_session(id).ok().flatten())
@@ -2116,6 +2136,282 @@ impl Orchestrator {
             approved: false,
         });
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod edge_tests {
+    use super::*;
+    use crate::{agent::AgentManager, store::Store};
+    use std::{os::unix::fs::PermissionsExt, process::Command, time::Duration};
+
+    fn git_repo(root: &std::path::Path) {
+        std::fs::create_dir_all(root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(
+            root.join("README.md"),
+            "fixture
+",
+        )
+        .unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["commit", "-qm", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    fn core(root: &std::path::Path) -> (Arc<Store>, Arc<AgentManager>, Orchestrator) {
+        let store = Arc::new(Store::open(root).unwrap());
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            root.to_path_buf(),
+            tokio_task_spawner(),
+        );
+        (store, agents, orchestrator)
+    }
+
+    #[tokio::test]
+    async fn native_spawn_with_missing_account_fails_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let (store, _agents, orchestrator) = core(&root);
+        let error = orchestrator
+            .spawn(
+                "missing account",
+                "bash",
+                ".",
+                None,
+                "auto",
+                None,
+                Some("deleted-account"),
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+            )
+            .expect_err("a stale account id must not fall through to default authentication");
+        assert!(
+            error.contains("account no longer exists"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            store.agents_snapshot().unwrap().is_empty(),
+            "the failed closed launch must not register a board node"
+        );
+    }
+
+    #[tokio::test]
+    async fn native_workspace_spawn_uses_the_current_board_after_a_move() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        git_repo(&root);
+        let (store, agents, orchestrator) = core(&root);
+        store
+            .workspace_created("ws-moving", "moving", root.to_str().unwrap(), None)
+            .unwrap();
+        store.board_created("release-board", "release").unwrap();
+        assert!(store
+            .node_moved_to_board("ws-moving", "release-board")
+            .unwrap());
+
+        let (agent_id, board, ready) = orchestrator
+            .spawn(
+                "board moved",
+                "sh",
+                ".",
+                Some("ws-moving"),
+                "auto",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+        let _ = ready.send(());
+        assert_eq!(board.as_deref(), Some("release-board"));
+        agents.kill(&agent_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_named_account_injects_config_and_does_not_cross_cli_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        git_repo(&root);
+        let shim_dir = temp.path().join("bin");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        let env_log = temp.path().join("claude-env.txt");
+        let claude = shim_dir.join("claude");
+        std::fs::write(
+            &claude,
+            r#"#!/bin/sh
+printf '%s' "$CLAUDE_CONFIG_DIR" > "$CANVAS_TEST_ACCOUNT_ENV"
+exit 1
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let codex = shim_dir.join("codex");
+        std::fs::write(
+            &codex,
+            r#"#!/bin/sh
+sleep 30
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (store, agents, orchestrator) = core(&root);
+        agents.prepend_path_entry(&shim_dir);
+        agents.set_env(
+            "CANVAS_TEST_ACCOUNT_ENV",
+            env_log.to_string_lossy().as_ref(),
+        );
+        store
+            .account_created(
+                "acct-claude",
+                "claude",
+                "work",
+                "accounts/claude-work",
+                None,
+            )
+            .unwrap();
+        store
+            .workspace_created("ws-account-chain", "chain", root.to_str().unwrap(), None)
+            .unwrap();
+        store
+            .set_workspace_chain(
+                "ws-account-chain",
+                &["claude".to_string(), "codex".to_string()],
+            )
+            .unwrap();
+
+        let (agent_id, _, ready) = orchestrator
+            .spawn(
+                "named account",
+                "claude",
+                ".",
+                Some("ws-account-chain"),
+                "auto",
+                None,
+                Some("acct-claude"),
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+        let _ = ready.send(());
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let rows = store.agents_snapshot().unwrap();
+        assert_eq!(
+            rows.len(),
+            1,
+            "a named account must not silently fall back onto another provider: {rows:?}"
+        );
+        assert_eq!(rows[0].0, agent_id);
+        assert_eq!(
+            std::fs::read_to_string(&env_log).unwrap(),
+            root.join("accounts/claude-work").to_string_lossy()
+        );
+    }
+
+    #[tokio::test]
+    async fn native_explicit_model_does_not_cross_cli_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        git_repo(&root);
+        let shim_dir = temp.path().join("bin");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        for (name, body) in [
+            (
+                "claude",
+                "#!/bin/sh
+exit 1
+",
+            ),
+            (
+                "codex",
+                "#!/bin/sh
+sleep 30
+",
+            ),
+        ] {
+            let shim = shim_dir.join(name);
+            std::fs::write(&shim, body).unwrap();
+            std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let (store, agents, orchestrator) = core(&root);
+        agents.prepend_path_entry(&shim_dir);
+        store
+            .workspace_created("ws-chain", "chain", root.to_str().unwrap(), None)
+            .unwrap();
+        store
+            .set_workspace_chain("ws-chain", &["claude".to_string(), "codex".to_string()])
+            .unwrap();
+
+        let (agent_id, _, ready) = orchestrator
+            .spawn(
+                "explicit model",
+                "claude --model sonnet",
+                ".",
+                Some("ws-chain"),
+                "auto",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+        let _ = ready.send(());
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        let rows = store.agents_snapshot().unwrap();
+        assert_eq!(
+            rows.len(),
+            1,
+            "an operator-selected model must not silently move onto another provider: {rows:?}"
+        );
+        assert_eq!(rows[0].0, agent_id);
+        assert_eq!(rows[0].2, "claude --model sonnet");
+        let session = store.agent_session(&agent_id).unwrap().unwrap();
+        assert_eq!(session.provider, "claude-code");
+        assert_eq!(session.strategy, "explicit-id");
     }
 }
 

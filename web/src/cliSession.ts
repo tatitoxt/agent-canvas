@@ -2,6 +2,23 @@ import type { SessionDescriptor } from "./daemon/client";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/;
+
+function explicitModel(command: string): string | null {
+  const parts = command.trim().split(/\s+/);
+  const model = parts.length === 3 && parts[1] === "--model"
+    ? parts[2]
+    : parts.length === 2 && parts[1].startsWith("--model=")
+      ? parts[1].slice("--model=".length)
+      : null;
+  return model && MODEL_RE.test(model) ? model : null;
+}
+
+function providerInvocation(command: string, cli: string): boolean {
+  const trimmed = command.trim();
+  return trimmed === cli || (!!explicitModel(trimmed) && trimmed.split(/\s+/)[0] === cli);
+}
+
 /** Only expose continuation controls when the daemon has a known adapter. */
 export function canContinueProviderConversation(
   command: string | undefined,
@@ -19,10 +36,10 @@ export function canContinueProviderConversation(
   if (exactCommand.startsWith("acp:")) {
     return session.provider === "acp" && session.strategy === "acp-v1-restore" && !!session.session_id;
   }
-  if (exactCommand === "opencode") {
+  if (providerInvocation(exactCommand, "opencode")) {
     return session.provider === "opencode" && session.strategy === "continue-latest";
   }
-  if (exactCommand === "claude") {
+  if (providerInvocation(exactCommand, "claude")) {
     return (
       session?.provider === "claude-code" &&
       session.adapter_version === 1 &&
@@ -31,14 +48,14 @@ export function canContinueProviderConversation(
       UUID_RE.test(session.session_id)
     );
   }
-  if (exactCommand === "codex") {
+  if (providerInvocation(exactCommand, "codex")) {
     return (
       session?.provider === "codex" &&
       session.strategy === "continue-last-in-cwd" &&
       session.session_id == null
     );
   }
-  if (exactCommand === "gemini") {
+  if (providerInvocation(exactCommand, "gemini")) {
     return (
       session?.provider === "gemini-cli" &&
       session.strategy === "continue-latest-in-cwd" &&
@@ -60,7 +77,7 @@ export function canStartFreshProviderConversation(
   if (exactCommand.startsWith("acp:")) {
     return exactCommand.slice("acp:".length).trim().length > 0;
   }
-  return exactCommand !== "opencode" && canContinueProviderConversation(exactCommand, session);
+  return !providerInvocation(exactCommand, "opencode") && canContinueProviderConversation(exactCommand, session);
 }
 
 /** Honest operator copy for provider restoration. `latest_in_worktree` is
@@ -72,11 +89,11 @@ export function providerRestoreTitle(
   const exactCommand = (command ?? "").trim();
   let restore = session?.capabilities?.restore;
   if (!restore) {
-    if (exactCommand === "claude" && session?.provider === "claude-code" && session.strategy === "explicit-id") {
+    if (providerInvocation(exactCommand, "claude") && session?.provider === "claude-code" && session.strategy === "explicit-id") {
       restore = "exact_session";
-    } else if (exactCommand === "codex" || exactCommand === "gemini") {
+    } else if (providerInvocation(exactCommand, "codex") || providerInvocation(exactCommand, "gemini")) {
       restore = "latest_in_worktree";
-    } else if (exactCommand === "opencode") {
+    } else if (providerInvocation(exactCommand, "opencode")) {
       restore = "provider_continuation";
     }
   }

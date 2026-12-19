@@ -1302,9 +1302,19 @@ fn spawn_agent_inner(
         }
     });
     // Named account: give the CLI its own config dir so several sign-ins
-    // of the same agent coexist (e.g. two Codex accounts side by side).
-    let pty_env: Vec<(String, String)> = account_id
-        .and_then(|a| state.store.account_record(a).ok().flatten())
+    // of the same agent coexist (e.g. two Codex accounts side by side). A
+    // referenced account that disappeared must fail closed; silently launching
+    // the CLI's default account would violate the operator's selection.
+    let account = match account_id {
+        Some(id) => Some(
+            state
+                .store
+                .account_record(id)?
+                .ok_or_else(|| anyhow!("account no longer exists"))?,
+        ),
+        None => None,
+    };
+    let pty_env: Vec<(String, String)> = account
         .and_then(|(cli, _label, dir, env)| {
             let abs = state.repo_root.join(&dir);
             let _ = std::fs::create_dir_all(&abs);
@@ -1348,8 +1358,18 @@ fn spawn_agent_inner(
         .as_ref()
         .map(|prepared| prepared.launch_command.as_str())
         .unwrap_or(command);
-    let chain =
-        chain_override.unwrap_or_else(|| chain_for(state, workspace_id, command_cli(command)));
+    let chain = chain_override.unwrap_or_else(|| {
+        if account_id.is_some() || canvasd::cli_session::explicit_model(command).is_some() {
+            let cli = command_cli(command);
+            if cli.is_empty() {
+                Vec::new()
+            } else {
+                vec![cli.to_string()]
+            }
+        } else {
+            chain_for(state, workspace_id, command_cli(command))
+        }
+    });
     let acp_session_id = if restore_provider_session {
         existing_id
             .and_then(|id| state.store.agent_session(id).ok().flatten())
@@ -1477,11 +1497,19 @@ fn spawn_agent_inner(
         );
     }
     // The Spawned announcement carries the command that actually launched,
-    // which may be a fallback substitute of the requested one.
-    let command = prepared_session
-        .as_ref()
-        .map(|prepared| prepared.display_command.as_str())
-        .unwrap_or(cmd_attempt.as_str());
+    // which may be a fallback substitute of the requested one. Provider
+    // metadata belongs only to that same CLI: a fallback replacement must not
+    // inherit the original provider's session descriptor.
+    let session_matches_provider =
+        prepared_session.is_some() && command_cli(&cmd_attempt) == command_cli(command);
+    let command = if session_matches_provider {
+        prepared_session
+            .as_ref()
+            .map(|prepared| prepared.display_command.as_str())
+            .unwrap_or(cmd_attempt.as_str())
+    } else {
+        cmd_attempt.as_str()
+    };
     let persist_result = if existing_id.is_some() {
         state.store.agent_restarted(&id)
     } else {
@@ -1505,15 +1533,17 @@ fn spawn_agent_inner(
             "failed to persist agent before announcing spawn: {e}"
         ));
     }
-    if let Some(prepared) = prepared_session
-        .as_ref()
-        .filter(|prepared| prepared.descriptor.provider != "acp")
-    {
-        if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
-            cleanup_unregistered_agent(state, &id);
-            return Err(anyhow!(
-                "failed to persist provider session before announcing spawn: {e}"
-            ));
+    if session_matches_provider {
+        if let Some(prepared) = prepared_session
+            .as_ref()
+            .filter(|prepared| prepared.descriptor.provider != "acp")
+        {
+            if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
+                cleanup_unregistered_agent(state, &id);
+                return Err(anyhow!(
+                    "failed to persist provider session before announcing spawn: {e}"
+                ));
+            }
         }
     }
     if let Err(error) = state.store.ensure_agent_thread(&id) {
