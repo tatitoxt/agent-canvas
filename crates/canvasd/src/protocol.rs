@@ -542,7 +542,7 @@ pub enum ClientMsg {
         label: String,
         env: Option<String>,
     },
-    /// Remove a named account — agents that used it fall back to default.
+    /// Remove a named account — existing agent rows are detached; stale explicit account ids fail closed.
     DeleteAccount {
         account_id: String,
     },

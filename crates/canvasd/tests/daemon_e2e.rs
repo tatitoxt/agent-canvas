@@ -2219,6 +2219,193 @@ fn stdin_logger_script(log: &std::path::Path) -> String {
     )
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn explicit_model_spawn_preserves_provider_session_and_does_not_cross_cli_fallback() {
+    let d = Daemon::start();
+    install_fake_clis(
+        &d.home,
+        &[
+            (
+                "claude",
+                "#!/bin/sh
+sleep 1
+exit 1
+"
+                .to_string(),
+            ),
+            (
+                "codex",
+                "#!/bin/sh
+sleep 30
+"
+                .to_string(),
+            ),
+        ],
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _ = next_ctrl(&mut ws, Duration::from_secs(5)).await;
+    let ws_id = workspace_with_chain(&mut ws, &d, &["claude", "codex"]).await;
+    let name = "explicit-model-agent";
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": name, "command": "claude --model sonnet",
+            "cwd": ".", "workspace_id": ws_id, "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(6), |m| m["type"] == "spawned").await;
+    let first = seen
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["name"] == name)
+        .unwrap_or_else(|| panic!("explicit model spawn missing: {seen:?}"));
+    assert_eq!(first["command"], "claude --model sonnet");
+    assert_eq!(first["session"]["provider"], "claude-code");
+    assert_eq!(first["session"]["strategy"], "explicit-id");
+    assert_eq!(
+        first["session"]["capabilities"]["restore"], "exact_session",
+        "an explicit model must retain the provider session contract"
+    );
+    let agent_id = first["agent_id"].as_str().unwrap().to_string();
+
+    let seen = collect_until(&mut ws, Duration::from_secs(6), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| {
+            m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+        }),
+        "the fake Claude process should exit during this test: {seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|m| m["type"] == "spawned" && m["fallback_from"] == "claude"),
+        "an operator-selected model must not silently move onto another provider: {seen:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn automation_run_follows_workspace_after_board_move() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _ = next_ctrl(&mut ws, Duration::from_secs(5)).await;
+
+    ws.send(Message::Text(
+        json!({"cmd":"create_workspace","name":"moving-automation-ws","repo":d.repo.to_str().unwrap()})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_created"
+    })
+    .await;
+    let workspace_id = seen
+        .iter()
+        .find(|m| m["type"] == "workspace_created")
+        .unwrap()["workspace_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "create_automation",
+            "name": "moving-board-automation",
+            "prompt": "",
+            "command": "bash",
+            "workspace_id": workspace_id,
+            "permission": "supervised",
+            "idle_secs": 10,
+            "on_approval": "deny"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "automation_saved"
+    })
+    .await;
+    let automation_id = seen
+        .iter()
+        .find(|m| m["type"] == "automation_saved")
+        .unwrap()["automation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    ws.send(Message::Text(
+        json!({"cmd":"create_board","name":"release-board"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "board_created"
+    })
+    .await;
+    let board_id = seen.iter().find(|m| m["type"] == "board_created").unwrap()["board_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({"cmd":"move_to_board","node_id":workspace_id,"board_id":board_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "board_moved" && m["node_id"] == workspace_id && m["board_id"] == board_id
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "board_moved"),
+        "workspace board move was not acknowledged: {seen:?}"
+    );
+
+    ws.send(Message::Text(
+        json!({"cmd":"run_automation","automation_id":automation_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(6), |m| m["type"] == "spawned").await;
+    let spawned = seen
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .unwrap_or_else(|| panic!("automation did not spawn after board move: {seen:?}"));
+    assert_eq!(spawned["workspace_id"], workspace_id);
+    assert_eq!(
+        spawned["board_id"], board_id,
+        "automation must execute on the workspace's current board, not the board captured when it was configured"
+    );
+    let agent_id = spawned["agent_id"].as_str().unwrap().to_string();
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+}
+
 /// Issue #78 acceptance: an automation whose CLI dies at launch must
 /// respawn as the next chain entry with its guardrails (deny-approvals,
 /// idle alert) and its prompt intact. The dying CLI here outlives the
@@ -7657,6 +7844,46 @@ async fn workspace_deletion_during_spawn_preserves_original_repo_and_detaches() 
             .join(&agent_id)
             .exists(),
         "forget must clean the original workspace worktree after the deletion race"
+    );
+}
+
+#[tokio::test]
+async fn spawn_with_missing_account_fails_closed_instead_of_using_default_signin() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "missing-account-agent", "command": "bash",
+            "cwd": ".", "workspace_id": null, "permission": "auto", "account_id": "deleted-account"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "spawn_failed"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("account no longer exists")
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| {
+            m["type"] == "spawn_failed"
+                && m["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("account no longer exists")
+        }),
+        "expected a fail-closed missing-account error, saw {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|m| m["type"] == "spawned"),
+        "a stale account id must never fall through to the default sign-in: {seen:?}"
     );
 }
 

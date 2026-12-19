@@ -80,6 +80,31 @@ describe("canContinueProviderConversation", () => {
     expect(canStartFreshProviderConversation("acp:", undefined)).toBe(false);
   });
 
+  it("keeps continuation and fresh controls available for validated explicit-model invocations", () => {
+    const claude = {
+      provider: "claude-code",
+      adapter_version: 1,
+      strategy: "explicit-id",
+      session_id: "f1a04b12-9d2e-40da-82e8-cb6d23385220",
+    };
+    expect(canContinueProviderConversation("claude --model sonnet", claude)).toBe(true);
+    expect(canStartFreshProviderConversation("claude --model sonnet", claude)).toBe(true);
+    expect(providerRestoreTitle("claude --model sonnet", claude)).toContain("exact saved provider conversation");
+
+    const codex = {
+      provider: "codex",
+      adapter_version: 1,
+      strategy: "continue-last-in-cwd",
+      session_id: null,
+    };
+    expect(canContinueProviderConversation("codex --model gpt-6.2-astra", codex)).toBe(true);
+    expect(canStartFreshProviderConversation("codex --model gpt-6.2-astra", codex)).toBe(true);
+    expect(providerRestoreTitle("codex --model gpt-6.2-astra", codex)).toContain("latest provider conversation");
+
+    expect(canContinueProviderConversation("codex --model gpt-6.2-astra --verbose", codex)).toBe(false);
+    expect(canContinueProviderConversation("codex --model bad model", codex)).toBe(false);
+  });
+
   it("honors declared adapter capabilities and keeps restore copy honest", () => {
     const exact = {
       provider: "claude-code",

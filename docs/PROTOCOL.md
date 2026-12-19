@@ -73,7 +73,7 @@ keep a connection alive. Mint and revoke via `POST /api/tokens` and
 
 | cmd                 | Fields                                              | Effect |
 |---------------------|-----------------------------------------------------|--------|
-| `spawn_agent`       | `name`, `command`, `cwd`, `workspace_id?`, `permission?`, `board_id?`, `account_id?`, `initial_input?`, `plan_task_id?`, `bot_task_id?`, `bot?`, `bot_ticket?` | New worktree + PTY. `permission`: `supervised` (default) \| `auto_accept` \| `auto` \| `full`. `initial_input` is typed a few seconds after spawn (Enter appended). Operator-only `plan_task_id` validates a ready `todo` task, pins the spawn to its board/workspace scope, derives a `canvasctl` launch prompt from SQLite (with `initial_input` appended as extra operator instructions), and claims the task for the spawned agent as soon as registration succeeds; chain fallbacks move that assignment to the replacement agent, while a startup death with no live fallback returns the task to `todo` unassigned. Clients should send this field only when the snapshot advertises `plan_task_launch`. Operator-only atomic bot launches send `bot`/`bot_ticket` with `bot_task_id` when the snapshot advertises `bot_atomic_launch`; the daemon reserves inside the spawn worker instead of relying on a separate client RPC. |
+| `spawn_agent`       | `name`, `command`, `cwd`, `workspace_id?`, `permission?`, `board_id?`, `account_id?`, `initial_input?`, `plan_task_id?`, `bot_task_id?`, `bot?`, `bot_ticket?` | New worktree + PTY. `permission`: `supervised` (default) \| `auto_accept` \| `auto` \| `full`. `initial_input` is typed a few seconds after spawn (Enter appended). A missing `account_id` fails closed instead of silently using the default sign-in. Conservative explicit model invocations (`<cli> --model <id>` or `--model=<id>`, with no other arguments) keep their provider session adapter; because neither a model nor a named account is portable across providers, either selection disables cross-provider CLI fallback rather than silently changing identity or model. Operator-only `plan_task_id` validates a ready `todo` task, pins the spawn to its board/workspace scope, derives a `canvasctl` launch prompt from SQLite (with `initial_input` appended as extra operator instructions), and claims the task for the spawned agent as soon as registration succeeds; chain fallbacks move that assignment to the replacement agent, while a startup death with no live fallback returns the task to `todo` unassigned. Clients should send this field only when the snapshot advertises `plan_task_launch`. Operator-only atomic bot launches send `bot`/`bot_ticket` with `bot_task_id` when the snapshot advertises `bot_atomic_launch`; the daemon reserves inside the spawn worker instead of relying on a separate client RPC. |
 | `pty_input`         | `agent_id`, `data` (base64)                          | Bytes → PTY. In `supervised` mode the payload is stashed until `approve_input`. |
 | `pty_resize`        | `agent_id`, `cols`, `rows`                           | Real `TIOCSWINSZ`. |
 | `kill_agent`        | `agent_id`                                           | Terminate the child. |
@@ -275,9 +275,12 @@ host-generated exact session id; Codex and Gemini continue the latest provider
 conversation scoped to the agent worktree, which clients must not present as
 exact restoration. OpenCode declares only `provider_continuation` because its
 continuation command does not prove which provider session will be selected.
-Unknown or future adapter versions downgrade to `none`. Until a provider
-exposes stable structured events, terminal scrollback remains output transport
-and is never promoted into a model-reply event. The explicit ACP transport is
+Unknown or future adapter versions downgrade to `none`. A conservative
+explicit model invocation remains bound to the same provider adapter, and the
+provider-specific resume command preserves that model; invocations with extra
+arguments stay unclassified instead of guessing. Until a provider exposes
+stable structured events, terminal scrollback remains output transport and is
+never promoted into a model-reply event. The explicit ACP transport is
 the first exception: an ACP descriptor declares input `acp_prompt` and output
 `structured_acp`. Once initialization classifies the provider, the strategy is
 `acp-v1-restore` when it advertises stable v1 `session/resume` or
@@ -431,7 +434,7 @@ UTF-8 bodies do not inflate or saturate control websocket frames:
 | cmd                | Fields                                                        | Effect |
 |--------------------|---------------------------------------------------------------|--------|
 | `create_account`   | `cli`, `label`                                                | Named CLI sign-in; own config dir under `.canvas/accounts/`. |
-| `delete_account`   | `account_id`                                                  | Agents fall back to the default. |
+| `delete_account`   | `account_id`                                                  | Existing agent rows are detached and future unscoped spawns use the machine default; a stale explicit account id is rejected closed. |
 | `create_automation`| `name`, `prompt`, `command`, `workspace_id?`, `permission?`, `idle_secs?`, `on_approval?`, `interval_secs?` | Saved task: `idle_secs` = PTY silence before `needs_attention`; `on_approval`: `hold` (default) \| `deny`; `interval_secs` = recurring schedule. |
 | `run_automation`   | `automation_id`                                               | One run: spawn + inject prompt. |
 | `delete_automation`| `automation_id`                                               | |

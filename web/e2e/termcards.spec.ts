@@ -508,7 +508,7 @@ test("split right shows two live xterm panes in the drawer", async ({ page }) =>
 
   // The ratio belongs to the drawer preference, so remounting a drawer must
   // restore it before the user resizes again.
-  await page.locator(".terminal-drawer > div").first().getByRole("button").last().click();
+  await page.locator(".terminal-drawer").getByRole("button", { name: "close terminal" }).click();
   await expect(page.locator(".terminal-drawer")).toHaveCount(0);
   await openDrawer(page);
   await page.locator(".terminal-drawer button[title*='split right']").click();
@@ -1368,6 +1368,73 @@ test("exited Codex node continues its conversation in the same worktree", async 
     expect(starts[1].worktree).toBe(initial.worktree);
     await expect(drawer.locator(".xterm-rows")).toContainText(
       "fake Codex invocation: resume --last",
+      { timeout: 8_000 },
+    );
+  } finally {
+    socket.close();
+  }
+});
+
+test("explicit-model Codex node keeps continuation controls and resumes with the same model", async ({ page }) => {
+  const { port, token } = await boot(page);
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+  const messages: Record<string, any>[] = [];
+  socket.on("message", (raw) => {
+    try { messages.push(JSON.parse(raw.toString())); } catch { /* binary PTY frames */ }
+  });
+  await new Promise<void>((resolveOpen, reject) => {
+    socket.once("open", resolveOpen);
+    socket.once("error", reject);
+  });
+  const name = `codex-model-resume-e2e-${Date.now()}`;
+  const command = "codex --model gpt-6.2-astra";
+  socket.send(JSON.stringify({
+    cmd: "spawn_agent",
+    name,
+    command,
+    cwd: ".",
+    permission: "supervised",
+    workspace_id: null,
+    board_id: null,
+    account_id: null,
+    initial_input: null,
+  }));
+  try {
+    await expect.poll(() => messages.find((m) => m.type === "spawned" && m.name === name), { timeout: 8_000 }).toBeTruthy();
+    const initial = messages.find((m) => m.type === "spawned" && m.name === name)!;
+    expect(initial.command).toBe(command);
+    expect(initial.session).toMatchObject({
+      provider: "codex",
+      strategy: "continue-last-in-cwd",
+      capabilities: { restore: "latest_in_worktree" },
+    });
+    await expect.poll(() => messages.some((m) => m.type === "status" && m.agent_id === initial.agent_id && m.status === "exited"), { timeout: 12_000 }).toBe(true);
+
+    const card = page.locator(".agent-card").filter({ hasText: name });
+    await expect(card).toBeVisible({ timeout: 8_000 });
+    await card.locator("[data-testid='agent-card-header']").click();
+    await card.getByRole("button", { name: "Open terminal" }).click();
+    const drawer = page.locator(".terminal-drawer").first();
+    const continueButton = drawer.getByRole("button", { name: "continue" });
+    await expect(continueButton).toBeVisible({ timeout: 5_000 });
+    await drawer.hover();
+    const closeBox = await drawer.getByRole("button", { name: "close terminal" }).boundingBox();
+    const drawerBox = await drawer.boundingBox();
+    expect(closeBox).toBeTruthy();
+    expect(drawerBox).toBeTruthy();
+    expect(closeBox!.y - drawerBox!.y).toBeLessThan(18);
+    expect(drawerBox!.x + drawerBox!.width - (closeBox!.x + closeBox!.width)).toBeLessThan(18);
+    await continueButton.click();
+
+    await expect.poll(
+      () => messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id).length,
+      { timeout: 8_000 },
+    ).toBeGreaterThanOrEqual(2);
+    const starts = messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id);
+    expect(starts[1].command).toBe(command);
+    expect(starts[1].session.capabilities.restore).toBe("latest_in_worktree");
+    await expect(drawer.locator(".xterm-rows")).toContainText(
+      "fake Codex invocation: --model gpt-6.2-astra resume --last",
       { timeout: 8_000 },
     );
   } finally {
