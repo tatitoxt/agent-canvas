@@ -134,7 +134,7 @@ function Dialog({ agent, pending, close, confirm }: Props) {
       ) : (
         <div className="cv-fork-checkpoint" data-unsupported="true">
           <span>Context checkpoint</span>
-          <small>This daemon cannot pin a durable checkpoint; update Canvas to select one. The seed uses latest context at submit time.</small>
+          <small>This daemon cannot pin a durable checkpoint; update the Canvas daemon to select one. The seed uses latest context at submit time.</small>
         </div>
       )}
 
