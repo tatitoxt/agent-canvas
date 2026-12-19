@@ -435,6 +435,9 @@ impl Store {
                     state,origin,dedupe_key,started_at,finished_at,error,thread_id,profile,reviewed_at,
                     ROW_NUMBER() OVER (PARTITION BY board_id ORDER BY rowid DESC) AS board_rank
                 FROM bot_runs
+                WHERE (?1<>'' OR EXISTS(
+                    SELECT 1 FROM boards live_boards WHERE live_boards.id=bot_runs.board_id
+                ))
             ) b LEFT JOIN agents a ON a.id=b.agent_id AND COALESCE(a.board_id,'main')=b.board_id
             WHERE (?1='' AND b.board_rank<=100) OR b.board_id=?1
             ORDER BY b.bot_rowid DESC LIMIT ?2")?
@@ -520,6 +523,7 @@ mod tests {
             account_id: None,
             model: None,
         };
+        db.board_created("other", "Other").unwrap();
         for board in ["main", "other"] {
             db.bot_action(board, BotAction::Save { bot: bot.clone() })
                 .unwrap();
@@ -539,6 +543,20 @@ mod tests {
             )
             .unwrap();
         }
+        db.board_created("deleted", "Deleted").unwrap();
+        db.bot_action("deleted", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        db.bot_action(
+            "deleted",
+            BotAction::Reserve {
+                bot: bot.clone(),
+                ticket: None,
+                task_id: "panel-task-deleted".into(),
+                run: "Task deleted".into(),
+            },
+        )
+        .unwrap();
+        assert!(db.board_deleted("deleted").unwrap());
 
         let scoped = db.bot_action("main", BotAction::List).unwrap();
         assert_eq!(scoped.runs.len(), 1);
@@ -561,6 +579,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let db = Store::open(root.path()).unwrap();
         let bot = inbox_test_bot();
+        db.board_created("other", "Other").unwrap();
         for board in ["main", "other"] {
             db.bot_action(board, BotAction::Save { bot: bot.clone() })
                 .unwrap();
