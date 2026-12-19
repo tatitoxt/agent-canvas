@@ -20,10 +20,10 @@ export function MemoryPanel() {
   return (
     <div style={{ ...panelRoot, padding: "12px 10px", gap: 8 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "0 4px" }}>
-        <select value={scope} onChange={(e) => setScope(e.target.value)} style={selectStyle} aria-label="Memory scope">
+        <select value={scope} onChange={(e) => setScope(e.target.value)} style={{ ...selectStyle, flex: "1 1 0", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }} aria-label="Memory scope">
           {scopes.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
-        <div style={{ display: "flex", gap: 4, marginLeft: "auto" }}>
+        <div style={{ display: "flex", gap: 4, marginLeft: "auto", flexShrink: 0 }}>
           {(["cards", "file"] as const).map((value) => (
             <button key={value} className="cv-mini-btn" aria-pressed={tab === value} onClick={() => setTab(value)} style={{ color: tab === value ? "var(--cv-accent)" : "var(--cv-ink-dim)" }}>
               {value === "cards" ? "cards" : "memory.md"}
