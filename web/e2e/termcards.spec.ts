@@ -508,7 +508,7 @@ test("split right shows two live xterm panes in the drawer", async ({ page }) =>
 
   // The ratio belongs to the drawer preference, so remounting a drawer must
   // restore it before the user resizes again.
-  await page.locator(".terminal-drawer > div").first().getByRole("button").last().click();
+  await page.locator(".terminal-drawer").getByRole("button", { name: "close terminal" }).click();
   await expect(page.locator(".terminal-drawer")).toHaveCount(0);
   await openDrawer(page);
   await page.locator(".terminal-drawer button[title*='split right']").click();
@@ -1418,6 +1418,12 @@ test("explicit-model Codex node keeps continuation controls and resumes with the
     const continueButton = drawer.getByRole("button", { name: "continue" });
     await expect(continueButton).toBeVisible({ timeout: 5_000 });
     await drawer.hover();
+    const closeBox = await drawer.getByRole("button", { name: "close terminal" }).boundingBox();
+    const drawerBox = await drawer.boundingBox();
+    expect(closeBox).toBeTruthy();
+    expect(drawerBox).toBeTruthy();
+    expect(closeBox!.y - drawerBox!.y).toBeLessThan(18);
+    expect(drawerBox!.x + drawerBox!.width - (closeBox!.x + closeBox!.width)).toBeLessThan(18);
     await continueButton.click();
 
     await expect.poll(

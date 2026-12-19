@@ -636,6 +636,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
       <button
         className={`absolute right-2 top-2 z-10 text-xs text-[var(--cv-ink-dim)] transition-opacity ${confirmingKill || listening ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
         title="close terminal"
+        aria-label="close terminal"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={() => onClose(agentId)}
       >
