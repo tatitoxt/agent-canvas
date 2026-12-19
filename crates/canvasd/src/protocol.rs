@@ -439,6 +439,17 @@ pub enum ClientMsg {
         path: Option<String>,
         text: Option<String>,
     },
+    /// Capture one operator-authorized web preview in an isolated controlled
+    /// browser. This is operator-only because it spawns a browser and writes a
+    /// local artifact file.
+    WebPreviewCapture {
+        board_id: Option<String>,
+        url: String,
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
     /// Remove an artifact.
     ArtifactDelete {
         artifact_id: String,
@@ -1245,6 +1256,20 @@ pub enum ServerMsg {
     /// An artifact was registered.
     ArtifactCreated {
         artifact: SnapshotArtifact,
+    },
+    /// Correlated result for an operator-authorized controlled-browser capture.
+    /// Errors are requester-direct because browser diagnostics can contain local
+    /// paths or page details that do not belong in a board-wide event.
+    WebPreviewCaptureResult {
+        request_id: Option<String>,
+        url: String,
+        success: bool,
+        artifact_id: Option<String>,
+        path: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+        byte_len: Option<usize>,
+        error: Option<String>,
     },
     /// git push finished for an agent's worktree.
     GitPushed {

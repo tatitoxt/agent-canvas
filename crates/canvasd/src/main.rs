@@ -2186,7 +2186,7 @@ async fn handle_socket(
                     // happen to choose the same request ID.
                     let direct = std::cell::RefCell::new(Vec::new());
                     handle_client_msg_scoped(&text, &state, &|msg| {
-                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::PlanTasks{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}|ServerMsg::ThreadEvents{..}|ServerMsg::ThreadCleared{..}|ServerMsg::DelegationRejected{..}|ServerMsg::DelegationAlreadyAccepted{..}|ServerMsg::DelegationDispatchUncertain{..}) {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::PlanTasks{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}|ServerMsg::ThreadEvents{..}|ServerMsg::ThreadCleared{..}|ServerMsg::DelegationRejected{..}|ServerMsg::DelegationAlreadyAccepted{..}|ServerMsg::DelegationDispatchUncertain{..}|ServerMsg::WebPreviewCaptureResult{..}) {
                             if let Ok(json)=serde_json::to_string(&msg) {
                                 direct.borrow_mut().push(Message::Text(json.into()));
                             }
@@ -3342,6 +3342,22 @@ fn handle_client_msg_scoped(
             title,
             path,
             text,
+        ),
+        ClientMsg::WebPreviewCapture {
+            board_id,
+            url,
+            width,
+            height,
+            request_id,
+        } => handlers::preview::handle_web_preview_capture(
+            state,
+            send_control,
+            direct_control.clone(),
+            board_id,
+            url,
+            width,
+            height,
+            request_id,
         ),
         ClientMsg::ArtifactDelete { artifact_id } => {
             handlers::knowledge::handle_artifact_delete(state, send_control, artifact_id)

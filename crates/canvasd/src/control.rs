@@ -739,6 +739,7 @@ fn snapshot_features() -> Vec<String> {
         "bot_atomic_launch".to_string(),
         "bot_run_review_cancel".to_string(),
         "bot_runs_all_boards".to_string(),
+        "web_preview_capture".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());
@@ -2461,6 +2462,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::GitShip { .. } => unsupported(orchestrator, "git_ship"),
         ClientMsg::ForkOutput { .. } => unsupported(orchestrator, "fork_output"),
         ClientMsg::ForkConversation { .. } => unsupported(orchestrator, "fork_conversation"),
+        ClientMsg::WebPreviewCapture { .. } => unsupported(orchestrator, "web_preview_capture"),
         ClientMsg::StudioDoc { .. } => unsupported(orchestrator, "studio_doc"),
         ClientMsg::CreateAccount { .. } => unsupported(orchestrator, "create_account"),
         ClientMsg::DeleteAccount { .. } => unsupported(orchestrator, "delete_account"),

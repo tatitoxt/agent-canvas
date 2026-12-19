@@ -25,6 +25,7 @@ import {
   type SlackPostResult,
   type SnapshotMemoryCard,
   type ThreadEventsData,
+  type WebPreviewCaptureResult,
   sha256Hex,
 } from "./client";
 
@@ -821,6 +822,15 @@ export class TauriCanvasClient {
   async forkConversation(agentId: string, goal: string, includeTerminal: boolean, beforeSeq?: number, checkpointEventId?: string): Promise<ForkConversationResult> {
     const result = await invoke<Omit<ForkConversationResult, "agent_id" | "request_id">>("fork_conversation", { agentId, goal, includeTerminal, beforeSeq: beforeSeq ?? null, checkpointEventId: checkpointEventId ?? null });
     return { ...result, agent_id: agentId, request_id: null };
+  }
+
+  get webPreviewCaptureSupported(): boolean {
+    return true;
+  }
+
+  async captureWebPreview(boardId: string | undefined, url: string, width: number, height: number): Promise<WebPreviewCaptureResult> {
+    const result = await invoke<Pick<WebPreviewCaptureResult, "success" | "artifact_id" | "path" | "width" | "height" | "byte_len">>("web_preview_capture", { boardId, url, width, height });
+    return { ...result, url, request_id: null, error: null };
   }
 
   async artifactCreate(boardId: string | undefined, kind: string, title: string, path?: string, text?: string): Promise<boolean> {
