@@ -135,7 +135,7 @@ test("structured ACP agents round-trip prompt text into the durable thread", asy
   await reloadedCard.screenshot({ path: info.outputPath("acp-roundtrip.png") });
 });
 
-test("conversation fork seeds durable context into a copied ACP worktree", async ({ page }, info) => {
+test("inline finished-turn fork seeds durable context into a copied ACP worktree", async ({ page }, info) => {
   const { port, token, repo } = await boot(page);
   const name = `acp-fork-${Date.now()}`;
   const agentId = await spawnAcpAgent(port, token, name, "acp:acp-fixture");
@@ -152,23 +152,16 @@ test("conversation fork seeds durable context into a copied ACP worktree", async
   await sourceCard.getByRole("button", { name: "Send message" }).click();
   await expect(sourceCard.getByRole("log").locator("div[data-kind='reply']")).toHaveCount(2, { timeout: 8_000 });
 
-  await page.locator("button[title^='Tools —']").click();
-  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Source Control to canvas" }).click();
-  const sourceControl = page.locator(".react-flow__node[data-id='panel-sc']");
-  await expect(sourceControl).toBeVisible();
-  await expect(sourceControl).toContainText("fork-context.txt", { timeout: 8_000 });
-  await sourceControl.getByRole("button", { name: "review diff" }).click();
-
-  const review = page.locator(".react-flow__node[data-id='panel-review']");
-  await expect(review).toBeVisible();
-  await review.getByRole("button", { name: "fork conversation" }).click();
+  const inlineForks = sourceCard.getByRole("log").getByRole("button", { name: /fork conversation from checkpoint/i });
+  await expect(inlineForks).toHaveCount(2, { timeout: 8_000 });
+  await inlineForks.first().click();
   const dialog = page.getByRole("dialog", { name: "Fork conversation" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("visible seed otherwise");
   await expect(dialog).toContainText("excludes memory and setup envelopes");
   const checkpoint = dialog.getByLabel(/context checkpoint/i);
   await expect(checkpoint.locator("option")).toHaveCount(2, { timeout: 8_000 });
-  await checkpoint.selectOption({ index: 1 });
+  await expect.poll(async () => checkpoint.evaluate((element: HTMLSelectElement) => element.selectedIndex)).toBe(1);
   await expect(dialog).toContainText("through durable checkpoint #");
   await dialog.getByLabel(/what should the fork do/i).fill("continue alternate safely");
   await dialog.screenshot({ path: info.outputPath("conversation-fork-dialog.png") });
