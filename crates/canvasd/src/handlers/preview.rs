@@ -1,36 +1,7 @@
 use crate::*;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::agents::DirectControlTx;
-
-const MAX_CONCURRENT_CAPTURES: usize = 2;
-static ACTIVE_CAPTURES: AtomicUsize = AtomicUsize::new(0);
-
-struct CaptureSlot;
-
-impl CaptureSlot {
-    fn acquire() -> Option<Self> {
-        loop {
-            let active = ACTIVE_CAPTURES.load(Ordering::Acquire);
-            if active >= MAX_CONCURRENT_CAPTURES {
-                return None;
-            }
-            if ACTIVE_CAPTURES
-                .compare_exchange(active, active + 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Some(Self);
-            }
-        }
-    }
-}
-
-impl Drop for CaptureSlot {
-    fn drop(&mut self) {
-        ACTIVE_CAPTURES.fetch_sub(1, Ordering::AcqRel);
-    }
-}
 
 #[allow(clippy::too_many_arguments)]
 fn capture_result(
@@ -68,26 +39,6 @@ pub(crate) fn handle_web_preview_capture(
     height: u32,
     request_id: Option<String>,
 ) {
-    let Some(slot) = CaptureSlot::acquire() else {
-        let message = capture_result(
-            &request_id,
-            &url,
-            false,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("another controlled browser capture is still running".into()),
-        );
-        if let Some(direct) = direct_control {
-            direct.send(message);
-        } else {
-            send_control(message);
-        }
-        return;
-    };
-
     if let Some(direct) = direct_control {
         let job_state = state.clone();
         let job_request_id = request_id.clone();
@@ -95,7 +46,6 @@ pub(crate) fn handle_web_preview_capture(
         let job_execute_url = url.clone();
         let job_direct = direct.clone();
         let job = move || {
-            let _slot = slot;
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 execute_web_preview_capture(&job_state, board_id, &job_execute_url, width, height)
             }));

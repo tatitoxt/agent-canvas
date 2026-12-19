@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::paths;
@@ -14,6 +15,33 @@ use crate::protocol::SnapshotArtifact;
 use crate::store::{Store, MAX_IMAGE_ARTIFACT_BYTES};
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_CONCURRENT_CAPTURES: usize = 2;
+static ACTIVE_CAPTURES: AtomicUsize = AtomicUsize::new(0);
+
+struct CaptureSlot;
+
+impl CaptureSlot {
+    fn acquire() -> Option<Self> {
+        loop {
+            let active = ACTIVE_CAPTURES.load(Ordering::Acquire);
+            if active >= MAX_CONCURRENT_CAPTURES {
+                return None;
+            }
+            if ACTIVE_CAPTURES
+                .compare_exchange(active, active + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Some(Self);
+            }
+        }
+    }
+}
+
+impl Drop for CaptureSlot {
+    fn drop(&mut self) {
+        ACTIVE_CAPTURES.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 const MIN_VIEWPORT_WIDTH: u32 = 320;
 const MAX_VIEWPORT_WIDTH: u32 = 3840;
 const MIN_VIEWPORT_HEIGHT: u32 = 240;
@@ -41,6 +69,8 @@ pub struct CapturedPreview {
 pub fn capture_preview_screenshot(
     request: PreviewCaptureRequest,
 ) -> Result<CapturedPreview, String> {
+    let _slot = CaptureSlot::acquire()
+        .ok_or_else(|| "another controlled browser capture is still running".to_string())?;
     validate_viewport(request.width, request.height)?;
     let url = validate_capture_url(&request.url)?;
     let browser = resolve_browser(request.browser.as_deref())?;
