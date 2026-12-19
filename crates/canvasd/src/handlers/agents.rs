@@ -1666,7 +1666,7 @@ pub(crate) fn handle_fork_conversation(
             return;
         }
     };
-    let terminal_tail = if include_terminal.unwrap_or(true) {
+    let terminal_tail = if include_terminal.unwrap_or(false) {
         state.agents.scrollback(&agent_id).map(|bytes| {
             canvasd::agent::strip_ansi(&String::from_utf8_lossy(&bytes)).replace('\r', "")
         })

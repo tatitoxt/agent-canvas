@@ -2327,7 +2327,7 @@ fn fork_conversation(
     ) else {
         return failure("no worktree for agent".to_string());
     };
-    let terminal_tail = if include_terminal.unwrap_or(true) {
+    let terminal_tail = if include_terminal.unwrap_or(false) {
         state
             .orchestrator
             .agents

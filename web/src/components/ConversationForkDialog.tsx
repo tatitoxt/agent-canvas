@@ -15,7 +15,7 @@ function Dialog({ agent, pending, close, confirm }: Props) {
   const terminalAvailable = agent.session?.capabilities?.input !== "acp_prompt"
     && agent.command?.trimStart().startsWith("acp:") !== true;
   const [goal, setGoal] = useState("Continue the work from this context.");
-  const [includeTerminal, setIncludeTerminal] = useState(terminalAvailable);
+  const [includeTerminal, setIncludeTerminal] = useState(false);
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -77,7 +77,7 @@ function Dialog({ agent, pending, close, confirm }: Props) {
             checked={includeTerminal}
             onChange={(event) => setIncludeTerminal(event.target.checked)}
           />
-          <span>Include a bounded terminal output excerpt as historical data</span>
+          <span>Include a bounded terminal output excerpt as historical data (may contain visible secrets)</span>
         </label>
       )}
 
