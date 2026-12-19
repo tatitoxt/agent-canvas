@@ -160,6 +160,14 @@ pub fn build_conversation_fork_seed(
     before_seq: Option<i64>,
 ) -> Result<ConversationForkSeed> {
     let data = store.thread_events_tail_before_scoped(agent_id, None, before_seq, 100)?;
+    if before_seq.is_some()
+        && !data
+            .events
+            .iter()
+            .any(|event| event.kind == "operator_input" || event.kind == "model_message")
+    {
+        anyhow::bail!("selected conversation checkpoint is no longer available");
+    }
     let mut seed =
         render_conversation_fork_seed(source_name, goal, &data.events, terminal_tail, before_seq);
     seed.origin_thread_id = data.thread.map(|thread| thread.thread_id);
@@ -242,6 +250,47 @@ mod tests {
         );
         assert!(seed.prompt.contains("first line second line"));
         assert!(!seed.prompt.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn build_seed_applies_cutoff_and_rejects_a_cleared_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".canvas")).unwrap();
+        let store = Store::open(&dir.path().join(".canvas")).unwrap();
+        store
+            .agent_spawned(
+                "agent-fork",
+                "Agent",
+                "bash",
+                ".canvas-worktrees/agent-fork",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        for (kind, body) in [
+            ("operator_input", "first question"),
+            ("model_message", "first answer"),
+            ("operator_input", "later question"),
+        ] {
+            store
+                .append_thread_event("agent-fork", kind, "test", body, None, json!({}))
+                .unwrap();
+        }
+        let seed =
+            build_conversation_fork_seed(&store, "agent-fork", "Agent", "continue", None, Some(3))
+                .unwrap();
+        assert!(seed.prompt.contains("Operator: first question"));
+        assert!(seed.prompt.contains("Agent: first answer"));
+        assert!(!seed.prompt.contains("later question"));
+        store.clear_thread_events("agent-fork").unwrap();
+        let error =
+            build_conversation_fork_seed(&store, "agent-fork", "Agent", "continue", None, Some(3))
+                .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("selected conversation checkpoint is no longer available"));
     }
 
     #[test]
