@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 34;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 35;
 const PENDING_RESTORE: &str = "restore-pending.db";
 
 /// Maximum durable image evidence payload. SQLite length is checked before
@@ -114,7 +114,9 @@ pub type DelegationRow = (
     Option<String>,
 );
 /// Row of the automations table: (id, name, prompt, command, workspace_id,
-/// permission, idle_secs, on_approval, last_run_at, interval_secs, next_run_at).
+/// permission, idle_secs, on_approval, last_run_at, interval_secs, next_run_at,
+/// account_id, model). Account/model are launch identity facts; they never
+/// silently fall back to another provider or the machine default sign-in.
 pub type AutomationRow = (
     String,
     String,
@@ -127,7 +129,21 @@ pub type AutomationRow = (
     Option<String>,
     Option<i64>,
     Option<String>,
+    Option<String>,
+    Option<String>,
 );
+
+fn valid_automation_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 96
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && model
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+}
 
 /// Row of the loops table: (id, board_id, target, instruction,
 /// trigger_kind, interval_secs, pattern, max_runs, run_count, enabled,
@@ -1145,6 +1161,26 @@ impl Store {
                  CREATE UNIQUE INDEX IF NOT EXISTS bot_runs_active_run_unique
                   ON bot_runs(board_id,run) WHERE state IN ('reserved','started');",
             )?;
+            // v34 → v35: automation launch identity is first-class. Keeping
+            // account/model separate from the base CLI command preserves the
+            // operator's exact provider choice through fallback policy and
+            // backup/restore instead of hiding it inside prompt text.
+            let has_automation_account: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('automations') WHERE name='account_id')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_automation_account {
+                migration.execute("ALTER TABLE automations ADD COLUMN account_id TEXT", [])?;
+            }
+            let has_automation_model: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('automations') WHERE name='model')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_automation_model {
+                migration.execute("ALTER TABLE automations ADD COLUMN model TEXT", [])?;
+            }
             migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             migration.commit()?;
         }
@@ -1875,6 +1911,22 @@ impl Store {
             anyhow::ensure!(
                 event_columns_valid,
                 "database snapshot schema {schema_version} has invalid thread event columns"
+            );
+        }
+        if schema_version >= 35 {
+            let automation_identity_columns_valid: bool = conn.query_row(
+                "SELECT COUNT(*) = 2 AND SUM(
+                    (name = 'account_id' AND upper(type) = 'TEXT' AND pk = 0) OR
+                    (name = 'model' AND upper(type) = 'TEXT' AND pk = 0)
+                 ) = 2
+                 FROM pragma_table_info('automations')
+                 WHERE name IN ('account_id','model')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                automation_identity_columns_valid,
+                "database snapshot schema {schema_version} has invalid automation identity columns"
             );
         }
         if schema_version >= 32 {
@@ -3742,6 +3794,8 @@ impl Store {
         idle_secs: u64,
         on_approval: &str,
         interval_secs: Option<u64>,
+        account_id: Option<&str>,
+        model: Option<&str>,
     ) -> Result<()> {
         self.automation_created_scheduled(
             id,
@@ -3753,6 +3807,8 @@ impl Store {
             idle_secs,
             on_approval,
             interval_secs,
+            account_id,
+            model,
             true,
         )
     }
@@ -3769,12 +3825,41 @@ impl Store {
         idle_secs: u64,
         on_approval: &str,
         interval_secs: Option<u64>,
+        account_id: Option<&str>,
+        model: Option<&str>,
         enabled: bool,
     ) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "INSERT INTO automations (id, name, prompt, command, workspace_id, permission, idle_secs, on_approval, interval_secs, next_run_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CASE WHEN ?9 IS NULL OR ?10 = 0 THEN NULL ELSE datetime('now', '+' || ?9 || ' seconds') END)",
-            (id, name, prompt, command, workspace_id, permission, idle_secs as i64, on_approval, interval_secs.map(|v| v as i64), if enabled { 1 } else { 0 }),
+        if let Some(model) = model {
+            anyhow::ensure!(valid_automation_model(model), "Choose a valid model ID");
+            anyhow::ensure!(
+                matches!(command, "claude" | "codex"),
+                "Model selection requires the base Claude or Codex command"
+            );
+        }
+        if let Some(account_id) = account_id {
+            anyhow::ensure!(
+                !account_id.is_empty() && account_id.len() <= 96,
+                "Choose a valid account"
+            );
+        }
+        let conn = self.conn.lock().unwrap();
+        if let Some(account_id) = account_id {
+            let account_cli: Option<String> = conn
+                .query_row(
+                    "SELECT cli FROM accounts WHERE id=?1",
+                    [account_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            anyhow::ensure!(
+                account_cli.as_deref() == Some(crate::chain::command_cli(command)),
+                "Automation account is unavailable for this provider"
+            );
+        }
+        conn.execute(
+            "INSERT INTO automations (id, name, prompt, command, workspace_id, permission, idle_secs, on_approval, interval_secs, next_run_at, account_id, model)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CASE WHEN ?9 IS NULL OR ?10 = 0 THEN NULL ELSE datetime('now', '+' || ?9 || ' seconds') END, ?11, ?12)",
+            (id, name, prompt, command, workspace_id, permission, idle_secs as i64, on_approval, interval_secs.map(|v| v as i64), if enabled { 1 } else { 0 }, account_id, model),
         )?;
         Ok(())
     }
@@ -3782,7 +3867,7 @@ impl Store {
     pub fn automation_row(&self, id: &str) -> Result<Option<AutomationRow>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, name, prompt, command, workspace_id, permission, idle_secs, on_approval, last_run_at, interval_secs, next_run_at FROM automations WHERE id = ?1",
+            "SELECT id, name, prompt, command, workspace_id, permission, idle_secs, on_approval, last_run_at, interval_secs, next_run_at, account_id, model FROM automations WHERE id = ?1",
         )?;
         let mut rows = st.query_map([id], |r| {
             Ok((
@@ -3797,6 +3882,8 @@ impl Store {
                 r.get(8)?,
                 r.get(9)?,
                 r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
             ))
         })?;
         Ok(rows.next().transpose()?)
@@ -3805,7 +3892,7 @@ impl Store {
     pub fn automations_snapshot(&self) -> Result<Vec<AutomationRow>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, name, prompt, command, workspace_id, permission, idle_secs, on_approval, last_run_at, interval_secs, next_run_at FROM automations ORDER BY created_at",
+            "SELECT id, name, prompt, command, workspace_id, permission, idle_secs, on_approval, last_run_at, interval_secs, next_run_at, account_id, model FROM automations ORDER BY created_at",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -3820,6 +3907,8 @@ impl Store {
                 r.get(8)?,
                 r.get(9)?,
                 r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -4011,7 +4100,7 @@ impl Store {
     pub fn automations_due(&self) -> Result<Vec<AutomationRow>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, name, prompt, command, workspace_id, permission, idle_secs, on_approval, last_run_at, interval_secs, next_run_at FROM automations WHERE next_run_at IS NOT NULL AND next_run_at <= datetime('now')",
+            "SELECT id, name, prompt, command, workspace_id, permission, idle_secs, on_approval, last_run_at, interval_secs, next_run_at, account_id, model FROM automations WHERE next_run_at IS NOT NULL AND next_run_at <= datetime('now')",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -4026,6 +4115,8 @@ impl Store {
                 r.get(8)?,
                 r.get(9)?,
                 r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -5484,6 +5575,8 @@ mod schedule_claim_tests {
             0,
             "deny",
             Some(60),
+            None,
+            None,
         )
         .unwrap();
         let due = |db: &Store, date: &str| {
@@ -5601,6 +5694,8 @@ mod schedule_claim_tests {
             7,
             "deny",
             Some(60),
+            None,
+            None,
         )
         .unwrap();
         db.conn
@@ -5673,6 +5768,8 @@ mod schedule_claim_tests {
             7,
             "deny",
             Some(60),
+            None,
+            None,
         )
         .unwrap();
         db.conn
@@ -5708,6 +5805,8 @@ mod schedule_claim_tests {
             7,
             "deny",
             Some(60),
+            None,
+            None,
         )
         .unwrap();
         db.automation_manual_started("a", "worker", 7, "deny")
@@ -5752,6 +5851,8 @@ mod schedule_claim_tests {
             7,
             "deny",
             Some(60),
+            None,
+            None,
         )
         .unwrap();
         db.conn
@@ -5794,6 +5895,8 @@ mod schedule_claim_tests {
             7,
             "deny",
             Some(60),
+            None,
+            None,
         )
         .unwrap();
         db.automation_manual_started("a", "worker", 7, "deny")
@@ -5835,6 +5938,8 @@ mod schedule_claim_tests {
                 7,
                 "deny",
                 Some(60),
+                None,
+                None,
             )
             .unwrap();
         source_db
@@ -5880,6 +5985,8 @@ mod schedule_claim_tests {
             9,
             "deny",
             Some(60),
+            None,
+            None,
         )
         .unwrap();
         db.agent_spawned(
@@ -5930,6 +6037,8 @@ mod schedule_claim_tests {
             9,
             "deny",
             Some(60),
+            None,
+            None,
         )
         .unwrap();
         db.automation_manual_started("a", "worker", 9, "deny")
@@ -5975,6 +6084,8 @@ mod schedule_claim_tests {
             12,
             "hold",
             Some(60),
+            None,
+            None,
         )
         .unwrap();
         db.conn
@@ -6002,6 +6113,8 @@ mod schedule_claim_tests {
             7,
             "deny",
             Some(60),
+            None,
+            None,
         )
         .unwrap();
         db.automation_deleted("exact").unwrap();
@@ -6012,5 +6125,178 @@ mod schedule_claim_tests {
             Some((7, "deny".to_string())),
             "deleting an automation must not strip the safety policy from its active worker"
         );
+    }
+}
+
+#[cfg(test)]
+mod automation_identity_tests {
+    use super::*;
+
+    #[test]
+    fn automation_account_and_model_are_validated_and_stored() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.account_created("acct-codex", "codex", "work", "accounts/codex-work", None)
+            .unwrap();
+        db.account_created("acct-claude", "claude", "claude", "accounts/claude", None)
+            .unwrap();
+
+        db.automation_created(
+            "auto",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            5,
+            "deny",
+            Some(60),
+            Some("acct-codex"),
+            Some("gpt-6.2-astra"),
+        )
+        .unwrap();
+        let row = db.automation_row("auto").unwrap().unwrap();
+        assert_eq!(row.11.as_deref(), Some("acct-codex"));
+        assert_eq!(row.12.as_deref(), Some("gpt-6.2-astra"));
+
+        for model in ["", "-bad", "bad model", &"x".repeat(97)] {
+            assert!(db
+                .automation_created(
+                    "invalid-model",
+                    "review",
+                    "check",
+                    "codex",
+                    None,
+                    "supervised",
+                    5,
+                    "deny",
+                    Some(60),
+                    None,
+                    Some(model),
+                )
+                .is_err());
+        }
+        assert!(db
+            .automation_created(
+                "unsupported-model",
+                "review",
+                "check",
+                "gemini",
+                None,
+                "supervised",
+                5,
+                "deny",
+                Some(60),
+                None,
+                Some("gemini-3-pro"),
+            )
+            .is_err());
+        assert!(db
+            .automation_created(
+                "missing-account",
+                "review",
+                "check",
+                "codex",
+                None,
+                "supervised",
+                5,
+                "deny",
+                Some(60),
+                Some("missing"),
+                None,
+            )
+            .is_err());
+        assert!(db
+            .automation_created(
+                "wrong-provider",
+                "review",
+                "check",
+                "codex",
+                None,
+                "supervised",
+                5,
+                "deny",
+                Some(60),
+                Some("acct-claude"),
+                None,
+            )
+            .is_err_and(|error| error.to_string().contains("Automation account")));
+    }
+
+    #[test]
+    fn restore_migrates_automation_identity_columns_from_schema_34() {
+        let source_root = tempfile::tempdir().unwrap();
+        let source = Store::open(source_root.path()).unwrap();
+        source
+            .automation_created(
+                "auto",
+                "review",
+                "check",
+                "codex",
+                None,
+                "supervised",
+                5,
+                "deny",
+                Some(60),
+                None,
+                None,
+            )
+            .unwrap();
+        let snapshot = source_root.path().join("schema34.db");
+        source.backup_database(&snapshot).unwrap();
+        drop(source);
+
+        let copy = Connection::open(&snapshot).unwrap();
+        copy.execute_batch(
+            "ALTER TABLE automations DROP COLUMN account_id;
+             ALTER TABLE automations DROP COLUMN model;
+             PRAGMA user_version=34;",
+        )
+        .unwrap();
+        drop(copy);
+
+        let destination = tempfile::tempdir().unwrap();
+        Store::restore_database_snapshot(destination.path(), &snapshot).unwrap();
+        let restored = Store::open(destination.path()).unwrap();
+        let row = restored.automation_row("auto").unwrap().unwrap();
+        assert_eq!(row.11, None);
+        assert_eq!(row.12, None);
+        let conn = restored.conn.lock().unwrap();
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        let columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('automations') WHERE name IN ('account_id','model') AND upper(type)='TEXT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(columns, 2);
+    }
+
+    #[test]
+    fn schema_35_snapshot_without_identity_columns_is_rejected() {
+        let source_root = tempfile::tempdir().unwrap();
+        let source = Store::open(source_root.path()).unwrap();
+        let snapshot = source_root.path().join("malformed35.db");
+        source.backup_database(&snapshot).unwrap();
+        drop(source);
+
+        let copy = Connection::open(&snapshot).unwrap();
+        copy.execute_batch("ALTER TABLE automations DROP COLUMN account_id")
+            .unwrap();
+        drop(copy);
+
+        let destination = tempfile::tempdir().unwrap();
+        let error = Store::restore_database_snapshot(destination.path(), &snapshot).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("invalid automation identity columns"),
+            "{error:#}"
+        );
+        assert!(!destination.path().join(".canvas/board.db").exists());
     }
 }

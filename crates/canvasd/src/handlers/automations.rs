@@ -12,6 +12,8 @@ pub(crate) fn handle_create_automation(
     idle_secs: Option<u64>,
     on_approval: Option<String>,
     interval_secs: Option<u64>,
+    account_id: Option<String>,
+    model: Option<String>,
 ) {
     let level = protocol::normalize_permission(permission.as_deref());
     let policy = match on_approval.as_deref() {
@@ -32,6 +34,8 @@ pub(crate) fn handle_create_automation(
         idle,
         policy,
         interval,
+        account_id.as_deref(),
+        model.as_deref(),
     ) {
         Ok(()) => send_control(ServerMsg::AutomationSaved {
             automation: protocol::SnapshotAutomation {
@@ -46,6 +50,8 @@ pub(crate) fn handle_create_automation(
                 last_run_at: None,
                 interval_secs: interval,
                 next_run_at: None,
+                account_id,
+                model,
             },
         }),
         Err(e) => send_control(ServerMsg::Error {

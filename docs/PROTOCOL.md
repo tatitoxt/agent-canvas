@@ -435,7 +435,7 @@ UTF-8 bodies do not inflate or saturate control websocket frames:
 |--------------------|---------------------------------------------------------------|--------|
 | `create_account`   | `cli`, `label`                                                | Named CLI sign-in; own config dir under `.canvas/accounts/`. |
 | `delete_account`   | `account_id`                                                  | Existing agent rows are detached and future unscoped spawns use the machine default; a stale explicit account id is rejected closed. |
-| `create_automation`| `name`, `prompt`, `command`, `workspace_id?`, `permission?`, `idle_secs?`, `on_approval?`, `interval_secs?` | Saved task: `idle_secs` = PTY silence before `needs_attention`; `on_approval`: `hold` (default) \| `deny`; `interval_secs` = recurring schedule. |
+| `create_automation`| `name`, `prompt`, `command`, `workspace_id?`, `permission?`, `idle_secs?`, `on_approval?`, `interval_secs?`, `account_id?`, `model?` | Saved task: `idle_secs` = PTY silence before `needs_attention`; `on_approval`: `hold` (default) \| `deny`; `interval_secs` = recurring schedule. Optional `account_id` pins a same-provider named sign-in and optional `model` pins a conservative Claude/Codex model; both are stored separately from the base command and fail closed if the account disappears. |
 | `run_automation`   | `automation_id`                                               | One run: spawn + inject prompt. |
 | `delete_automation`| `automation_id`                                               | |
 | `create_loop`      | `board_id`, `target`, `instruction`, `trigger`, `interval_secs?`, `pattern?` | Re-send instruction to a live console. `trigger`: `interval` \| `idle` \| `match` (PTY tail gains `pattern`). `target`: agent id or `"*"` for the board. |
@@ -545,6 +545,7 @@ that limitation in mind until native lifecycle hooks are available.
 - `SnapshotWorkspace`: `workspace_id`, `name`, `repo`, `board_id`.
 - `SnapshotBoard`: `board_id`, `name`.
 - `SnapshotAccount`: `account_id`, `cli`, `label`.
+- `SnapshotAutomation`: `id`, `name`, `prompt`, `command`, scheduling/guardrail fields, optional `account_id`, and optional `model`. At launch Canvas composes `<command> --model <model>` without rewriting the stored base command, so restore/fallback rules remain provider-exact.
 - `SnapshotNote`: `note_id`, `board_id`, `col`, `text`, `pos`, `due?`.
 - `SnapshotArtifact`: `artifact_id`, `board_id`, `agent_id`,
   `agent_name`, `kind`, `title`, `path`, `text`, `created_at`, `mime?`, `has_blob`.

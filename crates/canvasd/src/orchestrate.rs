@@ -2640,6 +2640,8 @@ mod resume_tests {
                 5,
                 "deny",
                 Some(60),
+                None,
+                None,
             )
             .unwrap();
         let agents = Arc::new(AgentManager::new());
@@ -2725,6 +2727,8 @@ mod resume_tests {
                 9,
                 "deny",
                 Some(60),
+                None,
+                None,
             )
             .unwrap();
         store
@@ -2811,6 +2815,8 @@ mod resume_tests {
                 5,
                 "deny",
                 Some(60),
+                None,
+                None,
             )
             .unwrap();
         store

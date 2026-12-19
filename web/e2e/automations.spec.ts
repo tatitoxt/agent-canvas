@@ -1,6 +1,6 @@
 import { test, expect } from "./fixtures.mjs";
 import WebSocket from "ws";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
@@ -119,6 +119,69 @@ test("automation lifecycle: create, list, run, guardrail deny vs hold, delete", 
       return present.length;
     }, { timeout: 12_000 })
     .toBe(0);
+});
+
+test("automation launches its frozen model and named account", async ({ page }, info) => {
+  const { port, token } = stack();
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+  const events: Record<string, any>[] = [];
+  socket.on("message", (raw) => { try { events.push(JSON.parse(raw.toString())); } catch { /* PTY frames */ } });
+  await new Promise<void>((resolveOpen, reject) => {
+    socket.once("open", resolveOpen);
+    socket.once("error", reject);
+  });
+  socket.send(JSON.stringify({ cmd: "create_account", cli: "codex", label: "work" }));
+  await expect.poll(() => events.find((m) => m.type === "account_created" && m.label === "work"), { timeout: 8000 }).toBeTruthy();
+  socket.close();
+
+  const bin = resolve(stack().home, "bin", "codex");
+  const old = readFileSync(bin);
+  try {
+    writeFileSync(bin, `#!/bin/sh
+printf 'fake Codex invocation: %s\n' "$*"
+printf 'codex home: %s\n' "$CODEX_HOME"
+IFS= read -r line
+printf 'automation account model ready\n'
+exec cat
+`, { mode: 0o755 });
+    await boot(page);
+    const panel = await addPanel(page, "Automations");
+    await panel.getByRole("button", { name: /new automation|\+ new/ }).first().click();
+    const name = "accounted-automation";
+    await panel.getByPlaceholder("name — e.g. nightly audit").fill(name);
+    await panel.getByPlaceholder("prompt the agent receives on run").fill("Review with the frozen account and model.");
+    await panel.getByLabel("Automation agent").selectOption("codex");
+    await panel.getByLabel("Automation model").fill("gpt-6.2-astra");
+    await panel.getByLabel("Automation sign-in").selectOption({ label: "@work" });
+    await panel.getByRole("button", { name: "save automation" }).click();
+    const row = panel.locator("div").filter({ hasText: name }).filter({ has: page.getByRole("button", { name: "run", exact: true }) }).last();
+    await expect(row).toContainText("codex --model gpt-6.2-astra");
+    await expect(row).toContainText("@work");
+    await panel.screenshot({ path: info.outputPath("automation-account-model.png") });
+
+    await row.getByRole("button", { name: "run", exact: true }).click();
+    const card = page.locator(".react-flow__node-agent").first();
+    await expect(card).toBeVisible({ timeout: 10000 });
+    await expect
+      .poll(async () => (await snapshotOf())?.agents?.find((a: any) => a.name === name)?.account_label ?? null, { timeout: 8000 })
+      .toBe("work");
+    await card.locator("[data-testid='agent-card-header']").click();
+    await card.getByRole("button", { name: "Open terminal" }).click();
+    const terminal = page.locator(".terminal-drawer .xterm-rows").first();
+    await expect(terminal).toContainText("fake Codex invocation: --model gpt-6.2-astra", { timeout: 10000 });
+    await expect(terminal).toContainText("codex home:");
+    await expect(terminal).toContainText(".canvas/accounts/acct-");
+    await expect(terminal).toContainText("automation account model ready");
+    await expect
+      .poll(async () => {
+        const automation = (await snapshotOf())?.automations?.find((a: any) => a.name === name);
+        return automation && [automation.model, automation.account_id, automation.last_run_at];
+      }, { timeout: 8000 })
+      .toEqual(["gpt-6.2-astra", expect.stringMatching(/^acct-/), expect.any(String)]);
+  } finally {
+    writeFileSync(bin, old);
+    try { socket.close(); } catch { /* already closed */ }
+  }
 });
 
 test("loop lifecycle: create, run now injects instruction, enable/disable, delete", async ({ page }) => {

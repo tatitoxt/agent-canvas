@@ -304,6 +304,8 @@ pub fn automation_to_snapshot(
         last_run_at,
         interval_secs,
         next_run_at,
+        account_id,
+        model,
     ): store::AutomationRow,
 ) -> protocol::SnapshotAutomation {
     protocol::SnapshotAutomation {
@@ -318,6 +320,8 @@ pub fn automation_to_snapshot(
         last_run_at,
         interval_secs: interval_secs.map(|v| v.max(0) as u64),
         next_run_at,
+        account_id,
+        model,
     }
 }
 
@@ -2988,6 +2992,8 @@ mod tests {
                 11,
                 "deny",
                 Some(60),
+                None,
+                None,
             )
             .unwrap();
         store

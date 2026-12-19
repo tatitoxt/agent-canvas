@@ -576,6 +576,8 @@ export type AutomationDef = {
   last_run_at?: string | null;
   interval_secs?: number | null;
   next_run_at?: string | null;
+  account_id?: string | null;
+  model?: string | null;
 };
 
 /** An autopilot loop: an instruction the daemon re-sends to a console on
@@ -1907,6 +1909,8 @@ export class CanvasClient {
     idle_secs?: number;
     on_approval?: string;
     interval_secs?: number;
+    account_id?: string;
+    model?: string;
   }) {
     this.send({ cmd: "create_automation", ...a });
   }
