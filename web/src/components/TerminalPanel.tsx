@@ -339,7 +339,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          padding: "8px 14px",
+          padding: "8px 34px 8px 14px",
           borderBottom: "1px solid var(--cv-glass-edge)",
           cursor: "grab",
           userSelect: "none",
@@ -631,11 +631,16 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
             </button>
           )}
           </>)}
-          <button className="text-xs text-[var(--cv-ink-dim)]" onClick={() => onClose(agentId)}>
-            ✕
-          </button>
         </div>
       </div>
+      <button
+        className={`absolute right-2 top-2 z-10 text-xs text-[var(--cv-ink-dim)] transition-opacity ${confirmingKill || listening ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+        title="close terminal"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => onClose(agentId)}
+      >
+        ✕
+      </button>
       <TerminalError agentId={agentId} />
       <div
         ref={splitAreaRef}
