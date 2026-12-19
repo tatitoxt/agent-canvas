@@ -123,6 +123,14 @@ test("creating a Space from the rail activates it", async ({ page }) => {
 test("Spaces support keyboard rename and keyboard deletion of empty boards", async ({ page }) => {
   const original = `keyboard-${Date.now().toString(36)}`;
   const renamed = `${original}-renamed-with-a-very-long-space-name`;
+  const renameFrames: string[] = [];
+  page.on("websocket", ws => ws.on("framesent", ({ payload }) => {
+    if (typeof payload !== "string") return;
+    try {
+      const msg = JSON.parse(payload);
+      if (msg.cmd === "rename_board") renameFrames.push(msg.name);
+    } catch { /* PTY and non-JSON frames share the socket. */ }
+  }));
   const [id] = await createBoards([original]);
   try {
     await boot(page);
@@ -139,6 +147,7 @@ test("Spaces support keyboard rename and keyboard deletion of empty boards", asy
     await input.fill(renamed);
     await input.press("Enter");
     await expect(spaces.locator(`[data-board-tab='${id}']`)).toHaveAttribute("title", new RegExp(`^${renamed}`));
+    expect(renameFrames).toEqual([renamed]);
 
     const activeTab = spaces.locator(`[data-board-tab='${id}']`);
     const size = await activeTab.evaluate((el) => ({ clientWidth: el.clientWidth, scrollWidth: el.scrollWidth }));
