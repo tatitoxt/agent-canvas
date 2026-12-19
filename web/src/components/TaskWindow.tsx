@@ -129,7 +129,7 @@ export function TaskWindow({ id }: { id: string }) {
         return;
       }
     }
-    if (!s.spawn(run, taskCommand(task), task.workspace || undefined, task.permission, undefined, taskPrompt(task), task.baseRef || undefined, task.bot ? id : undefined, undefined, atomicBot)) {
+    if (!s.spawn(run, taskCommand(task), task.workspace || undefined, task.permission, task.account_id ?? task.bot?.account_id, taskPrompt(task), task.baseRef || undefined, task.bot ? id : undefined, undefined, atomicBot)) {
       if (task.bot) {
         if (atomicBot) {
           // The atomic frame was never accepted by this transport, so no
@@ -222,8 +222,9 @@ export function TaskWindow({ id }: { id: string }) {
           <button className="cv-task-add" aria-label="Attach files" title="Attach text or code · saved locally and sent with the prompt"
             disabled={reading} aria-expanded={contextOpen} onClick={() => setContextOpen(!contextOpen)}>+</button>
           {models.length > 0 && <>
-            <input className="cv-task-model" list={id + "-models"} value={task.model ?? ""} placeholder="Default model"
-              title="Choose a suggestion or enter a model ID available on your account" aria-label="Task model"
+            <input className="cv-task-model" list={id + "-models"} value={task.model ?? task.bot?.model ?? ""} placeholder="Default model"
+              title={task.bot ? "Model fixed by this bot profile — edit it in Bots" : "Choose a suggestion or enter a model ID available on your account"}
+              aria-label="Task model" disabled={!!task.bot}
               onChange={e => edit({ model: e.target.value })} />
             <datalist id={id + "-models"}>{models.map(m => <option value={m} key={m} />)}</datalist>
           </>}

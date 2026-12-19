@@ -112,6 +112,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute("DELETE FROM bot_reminders")
     db.execute("DELETE FROM bot_runs")
     db.execute("DELETE FROM local_bots")
+    db.execute("DELETE FROM accounts")
 `, db]);
 }
 

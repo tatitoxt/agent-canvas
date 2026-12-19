@@ -9,6 +9,7 @@ export type CanvasTask = {
   permission: string;
   ticket?: string;
   bot?: import("./bots").Bot;
+  account_id?: string;
   model?: string;
   baseRef?: string;
   attachments?: { name: string; content: string }[];
@@ -37,7 +38,8 @@ export function modelsFor(cli: string) {
 }
 
 export function taskCommand(task: CanvasTask) {
-  return task.model ? task.cli + " --model " + task.model : task.cli;
+  const model = task.model ?? task.bot?.model;
+  return model ? task.cli + " --model " + model : task.cli;
 }
 
 /** Opaque bot run name. The `Task ` prefix is part of the daemon's bot

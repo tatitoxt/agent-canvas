@@ -9,6 +9,10 @@ export interface Bot {
   avatar?: string;
   skin?: BotSkin | null;
   memory_off?: boolean;
+  /** Optional named CLI account frozen into the profile; omitted means the machine default sign-in. */
+  account_id?: string;
+  /** Optional provider model frozen into the profile; composed as `<cli> --model <id>` at launch. */
+  model?: string;
   paused?: boolean;
   minutes?: number;
 }

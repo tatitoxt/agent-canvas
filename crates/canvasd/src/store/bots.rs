@@ -38,6 +38,26 @@ pub struct Bot {
     pub avatar: String,
     #[serde(default)]
     pub memory_off: bool,
+    /// Optional named CLI account frozen into the bot profile. The id is
+    /// validated at save/reserve time so a deleted account fails closed.
+    #[serde(default)]
+    pub account_id: Option<String>,
+    /// Optional provider model frozen into the bot profile. Canvas composes
+    /// the conservative `<cli> --model <id>` launch command from this field.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+fn valid_model_id(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 96
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && model
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
 }
 
 #[derive(Debug, Deserialize)]
@@ -252,6 +272,30 @@ impl Store {
                 matches!(bot.cli.as_str(), "claude" | "codex" | "amp" | "gemini"),
                 "Unsupported bot provider"
             );
+            if let Some(model) = bot.model.as_deref() {
+                ensure!(valid_model_id(model), "Choose a valid model ID");
+                ensure!(
+                    matches!(bot.cli.as_str(), "claude" | "codex"),
+                    "This bot provider does not have validated model selection"
+                );
+            }
+            if let Some(account_id) = bot.account_id.as_deref() {
+                ensure!(
+                    !account_id.is_empty() && account_id.len() <= 96,
+                    "Choose a valid account"
+                );
+                let account_cli: Option<String> = tx
+                    .query_row(
+                        "SELECT cli FROM accounts WHERE id=?1",
+                        [account_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                ensure!(
+                    account_cli.as_deref() == Some(bot.cli.as_str()),
+                    "Bot account is unavailable for this provider"
+                );
+            }
             ensure!(
                 !bot.name.trim().is_empty()
                     && bot.name.len() <= 80
@@ -452,6 +496,8 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -540,6 +586,8 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -632,6 +680,8 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -799,6 +849,8 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -871,6 +923,8 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         };
         let db = Store::open(root.path()).unwrap();
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
@@ -941,6 +995,8 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -987,6 +1043,8 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -1058,6 +1116,8 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -1122,6 +1182,8 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -1258,6 +1320,8 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -1346,7 +1410,91 @@ mod tests {
             skin: None,
             avatar: String::new(),
             memory_off: false,
+            account_id: None,
+            model: None,
         }
+    }
+
+    #[test]
+    fn bot_account_and_model_are_validated_and_frozen() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.account_created(
+            "acct-codex",
+            "codex",
+            "work",
+            ".canvas/accounts/acct-codex",
+            None,
+        )
+        .unwrap();
+        db.account_created(
+            "acct-claude",
+            "claude",
+            "ops",
+            ".canvas/accounts/acct-claude",
+            None,
+        )
+        .unwrap();
+
+        let mut bot = inbox_test_bot();
+        bot.account_id = Some("acct-codex".into());
+        bot.model = Some("gpt-6.2-astra".into());
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        let saved = db.bot_action("main", BotAction::List).unwrap().bots[0].clone();
+        assert_eq!(saved.account_id.as_deref(), Some("acct-codex"));
+        assert_eq!(saved.model.as_deref(), Some("gpt-6.2-astra"));
+
+        for model in ["bad model", "--help", "x".repeat(97).as_str()] {
+            let mut invalid = bot.clone();
+            invalid.model = Some(model.into());
+            assert!(db
+                .bot_action("main", BotAction::Save { bot: invalid })
+                .is_err());
+        }
+        let mut unsupported = bot.clone();
+        unsupported.cli = "amp".into();
+        assert!(db
+            .bot_action("main", BotAction::Save { bot: unsupported })
+            .is_err());
+        let mut mismatched = bot.clone();
+        mismatched.cli = "claude".into();
+        assert!(db
+            .bot_action("main", BotAction::Save { bot: mismatched })
+            .is_err());
+
+        db.bot_action(
+            "main",
+            BotAction::Reserve {
+                ticket: None,
+                bot: bot.clone(),
+                task_id: "panel-task-account".into(),
+                run: "Task account".into(),
+            },
+        )
+        .unwrap();
+        let frozen = db.bot_action("main", BotAction::List).unwrap().runs[0]
+            .bot
+            .clone()
+            .unwrap();
+        assert_eq!(frozen.account_id.as_deref(), Some("acct-codex"));
+        assert_eq!(frozen.model.as_deref(), Some("gpt-6.2-astra"));
+
+        db.account_deleted("acct-codex").unwrap();
+        assert!(db
+            .bot_action(
+                "main",
+                BotAction::Reserve {
+                    ticket: None,
+                    bot: bot.clone(),
+                    task_id: "panel-task-account-2".into(),
+                    run: "Task account 2".into(),
+                },
+            )
+            .is_err());
+        assert!(db
+            .bot_action("main", BotAction::Save { bot })
+            .is_err_and(|error| error.to_string().contains("Bot account")));
     }
 
     #[test]

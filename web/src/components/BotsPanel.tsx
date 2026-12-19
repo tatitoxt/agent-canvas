@@ -4,7 +4,7 @@ import { refreshBotReminders } from "../store/botReminders";
 import { useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { getDaemonClient } from "../store/board-connect";
-import { blankTask } from "../store/canvasTask";
+import { blankTask, modelsFor } from "../store/canvasTask";
 import type { Bot, BotData } from "../store/bots";
 import { CliMark } from "./CliMark";
 import { cliMeta } from "../board/nodes";
@@ -27,6 +27,7 @@ function Profiles({board}: {board:string}) {
   const input=useRef<HTMLInputElement>(null);
   const [busy,setBusy] = useState(false);
   const spaces = useBoard(s=>s.workspaces);
+  const accounts = useBoard(s=>s.accounts);
   const agents = useBoard(s=>s.agents);
   const panels = useBoard(s=>s.panelNodes[board]);
   const version = useRef(0);
@@ -49,7 +50,7 @@ function Profiles({board}: {board:string}) {
     const s = useBoard.getState();
     s.closePanelNode("panel-bots");
     s.requestNav("canvas");
-    s.openPanelNode("task",undefined,undefined,{...blankTask,bot,cli:bot.cli,workspace:bot.workspace});
+    s.openPanelNode("task",undefined,undefined,{...blankTask,bot,cli:bot.cli,workspace:bot.workspace,model:bot.model,account_id:bot.account_id});
   }
   async function upload(file?:File) {
     if(!file || busy) return;
@@ -63,8 +64,13 @@ function Profiles({board}: {board:string}) {
     } finally { setBusy(false); }
   }
   const bytes=(value:string)=>new TextEncoder().encode(value).length;
+  const providerAccounts = draft ? Object.values(accounts).filter(a=>a.cli===draft.cli) : [];
+  const models = draft ? modelsFor(draft.cli) : [];
+  const modelValid = !draft?.model || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(draft.model);
+  const setupCount = Number(models.length > 0) + Number(providerAccounts.length > 0);
   const invalid=draft && (bytes(draft.name)>80 ? "Shorten the name to 80 bytes." :
-    bytes(draft.instructions)+bytes(draft.memory)>2400 ? "Instructions and memory can use up to 2,400 bytes together." : "");
+    bytes(draft.instructions)+bytes(draft.memory)>2400 ? "Instructions and memory can use up to 2,400 bytes together." :
+    !modelValid ? "Use one model ID with letters, numbers, dots, underscores or hyphens." : "");
   return <section className="bot-profiles nodrag nokey nopan nowheel">
     {error && <p role="alert">{error}</p>}
     {draft ? <form onSubmit={e=>{e.preventDefault();if(!busy && !invalid && draft.name.trim() && draft.instructions.trim()) void load({...draft,name:draft.name.trim()})}}
@@ -117,13 +123,24 @@ function Profiles({board}: {board:string}) {
         <div className="bot-section-heading compact">
           <div><h4>Run setup</h4><p>Choose where tasks start. Every task still waits for your review.</p></div>
         </div>
-      <div className="profile-pair"><label>Agent<span className="bot-choice has-mark"><CliMark cli={draft.cli} size={15} color={cliMeta(draft.cli).color}/><select value={draft.cli} onChange={e=>edit({...draft,cli:e.target.value})}>
+      <div className="profile-pair"><label>Agent<span className="bot-choice has-mark"><CliMark cli={draft.cli} size={15} color={cliMeta(draft.cli).color}/><select value={draft.cli} onChange={e=>edit({...draft,cli:e.target.value,model:undefined,account_id:undefined})}>
         <option value="codex">Codex</option><option value="claude">Claude Code</option><option value="amp">Amp</option><option value="gemini">Gemini</option>
       </select></span></label>
       <label>Workspace<span className="bot-choice"><select value={draft.workspace} onChange={e=>edit({...draft,workspace:e.target.value})}>
         <option value="">Board repository</option>
         {Object.values(spaces).filter(w=>(w.board_id??"main")===board).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
       </select></span></label></div>
+      {setupCount > 0 && <div className="profile-pair" style={setupCount===1?{gridTemplateColumns:"minmax(0,1fr)"}:undefined}>
+        {models.length > 0 && <label>Model<input list="bot-model-choices" aria-label="Bot model" placeholder="Default model"
+          title="Choose a suggestion or enter a model ID available on the selected account"
+          value={draft.model ?? ""} onChange={e=>edit({...draft,model:e.target.value||undefined})}/>
+          <datalist id="bot-model-choices">{models.map(m=><option key={m} value={m}/>)}</datalist></label>}
+        {providerAccounts.length > 0 && <label>Sign-in<span className="bot-choice"><select aria-label="Bot sign-in" value={draft.account_id ?? ""} onChange={e=>edit({...draft,account_id:e.target.value||undefined})}>
+          <option value="">Machine default</option>
+          {draft.account_id && !providerAccounts.some(a=>a.account_id===draft.account_id) && <option value={draft.account_id}>Missing account — choose another sign-in</option>}
+          {providerAccounts.map(a=><option key={a.account_id} value={a.account_id}>@{a.label}</option>)}
+        </select></span></label>}
+      </div>}
       <label>Inbox reminder<span className="bot-choice"><select value={draft.minutes ?? 0} onChange={e=>edit({...draft,minutes:Number(e.target.value)})}>
         <option value={0}>Manual only</option><option value={30}>Every 30 minutes</option>
         <option value={60}>Hourly</option><option value={1440}>Daily</option><option value={10080}>Weekly</option>
@@ -141,7 +158,12 @@ function Profiles({board}: {board:string}) {
         <div className="bot-heading"><BotFace bot={bot} size={40}/><b title={bot.name}>{bot.name}</b>
         <button aria-pressed={pinned===bot.id} title="Keep one bot on screen for this board" onClick={()=>setPinnedBot(pinned===bot.id?"":bot.id)}>{pinned===bot.id?"Unpin":"Pin on screen"}</button></div>
         <p>{bot.instructions}</p>
-        <div className="bot-runtime"><CliMark cli={bot.cli} size={15} color={cliMeta(bot.cli).color}/><small>{bot.cli} · {bot.workspace ? spaces[bot.workspace]?.name || "Missing workspace" : "Board repository"}</small></div>
+        <div className="bot-runtime"><CliMark cli={bot.cli} size={15} color={cliMeta(bot.cli).color}/><small>{[
+          bot.cli,
+          bot.model,
+          bot.workspace ? spaces[bot.workspace]?.name || "Missing workspace" : "Board repository",
+          bot.account_id ? accounts[bot.account_id] ? "@"+accounts[bot.account_id].label : "Missing account" : "",
+        ].filter(Boolean).join(" · ")}</small></div>
         <div className="bot-actions">
         <button disabled={busy} onClick={()=>edit(bot)}>Edit</button>
         <button disabled={busy} onClick={()=>load(bot,true)}>{bot.paused ? "Resume" : "Pause"}</button>

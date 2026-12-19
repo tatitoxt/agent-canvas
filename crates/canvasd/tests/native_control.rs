@@ -1395,6 +1395,8 @@ async fn agent_spawn_cannot_claim_a_bot_reservation() {
         minutes: 0,
         avatar: "".into(),
         memory_off: false,
+        account_id: None,
+        model: None,
     };
     server
         .orchestrator
@@ -1480,6 +1482,8 @@ async fn operator_atomic_bot_launch_reserves_and_links_without_a_prior_rpc() {
         minutes: 0,
         avatar: "".into(),
         memory_off: false,
+        account_id: None,
+        model: None,
     };
     server
         .orchestrator
