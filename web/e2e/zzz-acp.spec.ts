@@ -71,6 +71,21 @@ async function spawnAcpAgent(port: number, token: string, name: string, command:
   return spawned.agent_id!;
 }
 
+async function expectCardInViewport(
+  page: import("@playwright/test").Page,
+  card: import("@playwright/test").Locator,
+) {
+  await expect.poll(async () => {
+    const box = await card.boundingBox();
+    if (!box) return false;
+    const viewport = page.viewportSize() ?? { width: 1280, height: 720 };
+    return box.x < viewport.width
+      && box.x + box.width > 0
+      && box.y < viewport.height
+      && box.y + box.height > 0;
+  }, { timeout: 2_000 }).toBe(true);
+}
+
 test("structured ACP agents round-trip prompt text into the durable thread", async ({ page }, info) => {
   const { port, token } = await boot(page);
   const name = `acp-e2e-${Date.now()}`;
@@ -175,6 +190,7 @@ test("conversation fork seeds durable context into a copied ACP worktree", async
   expect(forkedId).toBeTruthy();
   const forkCard = page.locator(`.react-flow__node[data-id="${forkedId}"] .agent-card`);
   await expect(forkCard).toBeVisible({ timeout: 10_000 });
+  await expectCardInViewport(page, forkCard);
   await forkCard.getByRole("button", { name: "Chat", exact: true }).click();
   const forkLog = forkCard.getByRole("log");
   await expect(forkLog).toContainText("Operator goal: continue alternate safely.", { timeout: 10_000 });
@@ -238,6 +254,7 @@ test("conversation fork uses exact provider history when the capability is adver
   expect(forkedId).toBeTruthy();
   const forkCard = page.locator(`.react-flow__node[data-id="${forkedId}"] .agent-card`);
   await expect(forkCard).toBeVisible({ timeout: 10_000 });
+  await expectCardInViewport(page, forkCard);
   await forkCard.getByRole("button", { name: "Chat", exact: true }).click();
   const forkLog = forkCard.getByRole("log");
   await expect(forkLog).toContainText("Canvas forked the prior provider session exactly", { timeout: 15_000 });
