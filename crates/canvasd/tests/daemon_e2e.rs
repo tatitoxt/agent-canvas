@@ -5910,13 +5910,19 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
     .await
     .unwrap();
     let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
-    let canvas_id = initial
+    let snapshot = initial
         .iter()
         .find(|m| m["type"] == "snapshot")
-        .expect("snapshot")["canvas_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+        .expect("snapshot");
+    assert!(
+        snapshot["features"]
+            .as_array()
+            .is_some_and(|features| features
+                .iter()
+                .any(|feature| feature == "conversation_fork_before_seq")),
+        "checkpointed conversation fork feature missing: {snapshot:?}"
+    );
+    let canvas_id = snapshot["canvas_id"].as_str().unwrap().to_string();
     let agent_id = spawn_control_agent(&mut ws, "fork-source", &command).await;
 
     let source_worktree = d.repo.join(".canvas-worktrees").join(&agent_id);
@@ -5958,11 +5964,47 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
             .any(|event| event["kind"] == "operator_input"),
         "source operator input missing before fork: {source_events:?}"
     );
+    let first_model_seq = source_events
+        .iter()
+        .find(|event| {
+            event["kind"] == "model_message"
+                && event["body"] == "fixture reply: original durable question"
+        })
+        .and_then(|event| event["seq"].as_i64())
+        .expect("first model event sequence");
+
+    let second_data =
+        base64::engine::general_purpose::STANDARD.encode("later durable question".as_bytes());
+    ws.send(Message::Text(
+        json!({
+            "cmd":"coordinator_input", "request_id":"fork-source-second-input",
+            "canvas_id":canvas_id, "board_id":"main", "agent_id":agent_id,
+            "data":second_data, "input_mode":"prompt_text"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    wait_for_thread_events_matching(
+        &mut ws,
+        &agent_id,
+        "fork-source-second-events",
+        Duration::from_secs(8),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "fixture reply: later durable question"
+            })
+        },
+    )
+    .await;
 
     ws.send(Message::Text(
         json!({
             "cmd":"fork_conversation", "request_id":"conversation-fork-1",
-            "agent_id":agent_id, "goal":"continue the alternative", "include_terminal":false
+            "agent_id":agent_id, "goal":"continue the alternative", "include_terminal":false,
+            "before_seq":first_model_seq + 1
         })
         .to_string()
         .into(),
@@ -6021,11 +6063,25 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
         },
     )
     .await;
+    let seed_body = fork_events
+        .iter()
+        .find(|event| {
+            event["kind"] == "system_input"
+                && event["body"]
+                    .as_str()
+                    .is_some_and(|body| body.contains("Operator goal: continue the alternative."))
+        })
+        .and_then(|event| event["body"].as_str())
+        .unwrap_or_else(|| panic!("fork seed missing from durable thread: {fork_events:?}"));
+    assert!(seed_body.contains("Operator: original durable question"));
+    assert!(seed_body.contains("Agent: fixture reply: original durable question"));
+    assert!(seed_body.contains(&format!(
+        "Context cutoff: durable events before sequence {}.",
+        first_model_seq + 1
+    )));
     assert!(
-        fork_events
-            .iter()
-            .any(|event| event["kind"] == "system_input"),
-        "fork seed missing from durable thread: {fork_events:?}"
+        !seed_body.contains("later durable question"),
+        "cutoff seed leaked the later turn: {seed_body}"
     );
     let thread_response = read_thread_events(&mut ws, "conversation-fork-thread", &forked_id).await;
     let source_before =
@@ -6049,6 +6105,57 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
                 .is_some_and(|body| body.contains("Operator goal: continue the alternative"))
         }),
         "fork seed leaked into the original thread: {source_after_events:?}"
+    );
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"thread_clear", "request_id":"conversation-fork-clear-source",
+            "agent_id":agent_id
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let cleared = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "thread_cleared" && m["request_id"] == "conversation-fork-clear-source"
+    })
+    .await;
+    assert!(
+        cleared
+            .iter()
+            .any(|m| m["type"] == "thread_cleared" && m["error"].is_null()),
+        "source thread clear failed: {cleared:?}"
+    );
+    ws.send(Message::Text(
+        json!({
+            "cmd":"fork_conversation", "request_id":"conversation-fork-stale",
+            "agent_id":agent_id, "goal":"continue the alternative", "include_terminal":false,
+            "before_seq":first_model_seq + 1
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let stale_messages = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "fork_conversation_result" && m["request_id"] == "conversation-fork-stale"
+    })
+    .await;
+    let stale = stale_messages
+        .iter()
+        .find(|m| m["type"] == "fork_conversation_result")
+        .unwrap_or_else(|| panic!("stale checkpoint fork result missing: {stale_messages:?}"));
+    assert_eq!(
+        stale["success"], false,
+        "stale checkpoint unexpectedly forked: {stale:?}"
+    );
+    assert!(
+        stale["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("selected conversation checkpoint is no longer available"),
+        "unexpected stale checkpoint error: {stale:?}"
     );
 }
 

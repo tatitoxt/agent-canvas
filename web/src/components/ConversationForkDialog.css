@@ -78,12 +78,40 @@
   font-size: var(--cv-text-xs);
 }
 
-.cv-fork-goal {
+.cv-fork-goal,
+.cv-fork-checkpoint {
   display: flex;
   flex-direction: column;
   gap: 7px;
   color: var(--cv-ink-dim);
   font-size: var(--cv-text-xxs);
+}
+
+.cv-fork-checkpoint select {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 34px;
+  padding: 7px 9px;
+  color: var(--cv-text-main);
+  background: var(--cv-surface-1);
+  border: 1px solid var(--cv-glass-edge);
+  border-radius: 9px;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+.cv-fork-checkpoint select:focus {
+  outline: 2px solid color-mix(in srgb, var(--cv-accent) 52%, transparent);
+  outline-offset: 1px;
+  border-color: var(--cv-accent);
+}
+
+.cv-fork-checkpoint select:disabled {
+  opacity: .62;
+}
+
+.cv-fork-checkpoint small {
+  color: var(--cv-ink-faint);
 }
 
 .cv-fork-goal textarea {

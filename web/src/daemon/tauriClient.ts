@@ -216,6 +216,10 @@ export class TauriCanvasClient {
     }));
   }
 
+  get conversationForkBeforeSeqSupported(): boolean {
+    return true;
+  }
+
   get allBoardBotRunsSupported(): boolean {
     return true;
   }
@@ -814,8 +818,8 @@ export class TauriCanvasClient {
     return { ...result, agent_id: agentId, request_id: null };
   }
 
-  async forkConversation(agentId: string, goal: string, includeTerminal: boolean): Promise<ForkConversationResult> {
-    const result = await invoke<Omit<ForkConversationResult, "agent_id" | "request_id">>("fork_conversation", { agentId, goal, includeTerminal });
+  async forkConversation(agentId: string, goal: string, includeTerminal: boolean, beforeSeq?: number): Promise<ForkConversationResult> {
+    const result = await invoke<Omit<ForkConversationResult, "agent_id" | "request_id">>("fork_conversation", { agentId, goal, includeTerminal, beforeSeq: beforeSeq ?? null });
     return { ...result, agent_id: agentId, request_id: null };
   }
 

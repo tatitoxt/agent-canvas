@@ -652,8 +652,21 @@ impl Store {
         thread_id: Option<&str>,
         limit: usize,
     ) -> Result<ThreadEventsData> {
+        self.thread_events_tail_before_scoped(agent_id, thread_id, None, limit)
+    }
+
+    /// Tail read bounded by an immutable durable sequence cutoff. Fork seeds use
+    /// this so an operator-selected checkpoint cannot silently absorb messages
+    /// appended after the dialog was opened.
+    pub fn thread_events_tail_before_scoped(
+        &self,
+        agent_id: &str,
+        thread_id: Option<&str>,
+        before_seq: Option<i64>,
+        limit: usize,
+    ) -> Result<ThreadEventsData> {
         if let Some(thread_id) = thread_id {
-            let data = self.thread_events_for_thread_tail(thread_id, limit)?;
+            let data = self.thread_events_for_thread_tail_before(thread_id, before_seq, limit)?;
             if data
                 .thread
                 .as_ref()
@@ -673,7 +686,7 @@ impl Store {
                 events: Vec::new(),
             });
         };
-        self.thread_events_for_thread_tail(&thread.thread_id, limit)
+        self.thread_events_for_thread_tail_before(&thread.thread_id, before_seq, limit)
     }
 
     /// Page one explicit thread, including archived bifurcation origins.
@@ -683,7 +696,7 @@ impl Store {
         after_seq: Option<i64>,
         limit: usize,
     ) -> Result<ThreadEventsData> {
-        self.thread_events_for_thread_impl(thread_id, after_seq, limit, false)
+        self.thread_events_for_thread_impl(thread_id, after_seq, None, limit, false)
     }
 
     /// Newest page of one explicit thread in ascending display order.
@@ -692,13 +705,24 @@ impl Store {
         thread_id: &str,
         limit: usize,
     ) -> Result<ThreadEventsData> {
-        self.thread_events_for_thread_impl(thread_id, None, limit, true)
+        self.thread_events_for_thread_tail_before(thread_id, None, limit)
+    }
+
+    /// Newest page before an immutable durable sequence cutoff.
+    pub fn thread_events_for_thread_tail_before(
+        &self,
+        thread_id: &str,
+        before_seq: Option<i64>,
+        limit: usize,
+    ) -> Result<ThreadEventsData> {
+        self.thread_events_for_thread_impl(thread_id, None, before_seq, limit, true)
     }
 
     fn thread_events_for_thread_impl(
         &self,
         thread_id: &str,
         after_seq: Option<i64>,
+        before_seq: Option<i64>,
         limit: usize,
         tail: bool,
     ) -> Result<ThreadEventsData> {
@@ -719,10 +743,14 @@ impl Store {
         let events = if tail {
             let mut query = conn.prepare(&format!(
                 "SELECT {EVENT_COLUMNS} FROM thread_events
-                 WHERE thread_id = ?1 ORDER BY seq DESC LIMIT ?2"
+                 WHERE thread_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3"
             ))?;
             let rows = query.query_map(
-                params![thread.thread_id.clone(), limit.clamp(1, 500) as i64],
+                params![
+                    thread.thread_id.clone(),
+                    before_seq.unwrap_or(i64::MAX),
+                    limit.clamp(1, 500) as i64
+                ],
                 event_from_row,
             )?;
             let mut events = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1127,6 +1155,14 @@ mod tests {
         assert_eq!(tail.events[0].body, "message 4");
         assert_eq!(tail.events[1].body, "message 5");
         assert!(tail.events[0].seq < tail.events[1].seq);
+        let cutoff = tail.events[0].seq;
+        let before = store
+            .thread_events_tail_before_scoped("agent-tail", None, Some(cutoff), 2)
+            .unwrap();
+        assert_eq!(before.events.len(), 2);
+        assert_eq!(before.events[0].body, "message 2");
+        assert_eq!(before.events[1].body, "message 3");
+        assert!(before.events.iter().all(|event| event.seq < cutoff));
     }
 
     #[test]

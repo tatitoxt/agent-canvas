@@ -1637,6 +1637,7 @@ pub(crate) fn handle_fork_conversation(
     agent_id: String,
     goal: Option<String>,
     include_terminal: Option<bool>,
+    before_seq: Option<i64>,
     request_id: Option<String>,
 ) {
     let finish =
@@ -1679,6 +1680,7 @@ pub(crate) fn handle_fork_conversation(
         &source_name,
         goal.as_deref().unwrap_or(""),
         terminal_tail.as_deref(),
+        before_seq,
     ) {
         Ok(seed) => seed,
         Err(error) => {

@@ -133,6 +133,9 @@ test("conversation fork seeds durable context into a copied ACP worktree", async
   await sourceCard.getByLabel(`Message ${name}`).fill("seeded source question");
   await sourceCard.getByRole("button", { name: "Send message" }).click();
   await expect(sourceCard.getByRole("log")).toContainText("structured fixture answer", { timeout: 8_000 });
+  await sourceCard.getByLabel(`Message ${name}`).fill("later source question");
+  await sourceCard.getByRole("button", { name: "Send message" }).click();
+  await expect(sourceCard.getByRole("log").locator("div[data-kind='reply']")).toHaveCount(2, { timeout: 8_000 });
 
   await page.locator("button[title^='Tools —']").click();
   await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Source Control to canvas" }).click();
@@ -148,6 +151,10 @@ test("conversation fork seeds durable context into a copied ACP worktree", async
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("Fallback context seed");
   await expect(dialog).toContainText("memory and setup envelopes excluded");
+  const checkpoint = dialog.getByLabel(/context checkpoint/i);
+  await expect(checkpoint.locator("option")).toHaveCount(2, { timeout: 8_000 });
+  await checkpoint.selectOption({ index: 1 });
+  await expect(dialog).toContainText("through durable checkpoint #");
   await dialog.getByLabel(/what should the fork do/i).fill("continue alternate safely");
   await dialog.screenshot({ path: info.outputPath("conversation-fork-dialog.png") });
   await dialog.getByRole("button", { name: "fork conversation" }).click();
@@ -173,6 +180,7 @@ test("conversation fork seeds durable context into a copied ACP worktree", async
   await expect(forkLog).toContainText("Operator goal: continue alternate safely.", { timeout: 10_000 });
   await expect(forkLog).toContainText("Operator: seeded source question");
   await expect(forkLog).toContainText("Agent: structured fixture answer");
+  await expect(forkLog).not.toContainText("Operator: later source question");
   await expect(forkLog).toContainText("structured fixture answer", { timeout: 10_000 });
   const forkOverflow = await forkLog.evaluate((element) => element.scrollWidth - element.clientWidth);
   expect(forkOverflow).toBeLessThanOrEqual(1);
