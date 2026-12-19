@@ -117,8 +117,15 @@ export function ReviewPanel() {
     })),
     [selectedComments, diff],
   );
-  const staleComments = commentRows.filter((row) => !row.current).length;
-  const preparedComments = useMemo(() => prepareInlineCommentsPrompt(selectedComments), [selectedComments]);
+  const staleCommentIds = useMemo(
+    () => new Set(commentRows.filter((row) => !row.current).map((row) => row.comment.id)),
+    [commentRows],
+  );
+  const staleComments = staleCommentIds.size;
+  const preparedComments = useMemo(
+    () => prepareInlineCommentsPrompt(selectedComments, staleCommentIds),
+    [selectedComments, staleCommentIds],
+  );
   const addInlineComment = useCallback((target: InlineReviewTarget, body: string) => {
     if (!selectedId) return;
     const comment: InlineReviewComment = { ...target, id: nextCommentId(), body: body.trim(), createdAt: Date.now() };
