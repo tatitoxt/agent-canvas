@@ -1778,6 +1778,7 @@ export class CanvasClient {
   forkConversation(agentId: string, goal: string, includeTerminal: boolean, beforeSeq?: number, checkpointEventId?: string): Promise<ForkConversationResult> {
     if (!this.supportsConversationFork) return Promise.reject(new Error("This Canvas daemon does not support conversation fork yet; restart it before forking."));
     if (beforeSeq !== undefined && !this.supportsConversationForkBeforeSeq) return Promise.reject(new Error("This Canvas daemon cannot pin a conversation checkpoint; restart it before forking from a checkpoint."));
+    if (checkpointEventId !== undefined && !this.supportsConversationForkCheckpointEvent) return Promise.reject(new Error("This Canvas daemon cannot verify the durable conversation checkpoint; restart it before forking from a checkpoint."));
     if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; conversation fork was not sent."));
     const requestId = globalThis.crypto?.randomUUID?.() ?? `fork-conversation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     return new Promise((resolve, reject) => {

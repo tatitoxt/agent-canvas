@@ -982,12 +982,10 @@ describe("CanvasClient git ship", () => {
     await expect(forked).resolves.toMatchObject({ success: true, forked_agent_id: "agent-b", fork_mode: "provider_exact" });
   });
 
-  it("omits checkpoint event identity when an older daemon only supports numeric cutoffs", async () => {
+  it("rejects checkpoint event identity when an older daemon cannot verify it", async () => {
     const { client, socket } = createClient(["conversation_fork", "conversation_fork_before_seq"]);
-    void client.forkConversation("agent-a", "continue carefully", true, 7, "event-checkpoint");
-    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { checkpoint_event_id?: string };
-    expect(request).toMatchObject({ before_seq: 7 });
-    expect(request.checkpoint_event_id).toBeUndefined();
+    await expect(client.forkConversation("agent-a", "continue carefully", true, 7, "event-checkpoint")).rejects.toThrow("cannot verify the durable conversation checkpoint");
+    expect(socket.send).not.toHaveBeenCalled();
   });
 
   it("rejects conversation fork before sending when the daemon does not advertise it", async () => {

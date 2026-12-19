@@ -443,8 +443,9 @@ seedable operator/model event (for example after the source thread is cleared
 or replaced), the fork fails closed instead of inventing an empty checkpointed
 seed. Older clients may omit `before_seq`/`checkpoint_event_id` and keep the
 latest-tail or numeric-cutoff behavior; older daemons do not advertise
-checkpoint pinning and clients must not present a selected checkpoint as
-authoritative there.
+checkpoint pinning. A client that has a selected durable checkpoint must not
+silently fall back to the weaker numeric-only request there; it should reject
+locally and ask the operator to restart the daemon.
 
 ### Kanban notes, vault, memory, artifacts
 
