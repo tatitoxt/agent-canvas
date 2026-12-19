@@ -142,8 +142,7 @@ function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> 
       <input
         key={key}
         autoFocus
-        value={editName}
-        onChange={(e) => setEditName(e.target.value)}
+        defaultValue={editName}
         onKeyDown={(e) => {
           if (e.key === "Enter") submitEdit(token, e.currentTarget.value);
           if (e.key === "Escape") closeEdit(token);

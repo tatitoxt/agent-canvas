@@ -10,10 +10,11 @@ export type BoardBotRun = BotRun & { board: string };
 const emptyBoards: BoardRuns = {};
 const useQueue = create<{ scope: string; boards: BoardRuns }>(() => ({ scope: "", boards: emptyBoards }));
 let revision = 0;
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshInFlight = false;
+let refreshQueued = false;
 
-/** Operator-only bot execution state across every board. The bell and Inbox
- * read this single store, so both count the same durable execution ids. */
-export function refreshBotRuns() {
+function refreshBotRunsNow() {
   const { boards, canvasId, connected, botAccess, botRunReviewSupported, snapshotPending } = useBoard.getState();
   const client = getDaemonClient();
   if (!botAccess || !botRunReviewSupported || !client || !connected || snapshotPending || !canvasId || !client.bots) return;
@@ -21,6 +22,7 @@ export function refreshBotRuns() {
   if (!boardIds.length) return;
   const scope = JSON.stringify([canvasId, boardIds]);
   const request = ++revision;
+  refreshInFlight = true;
   void Promise.all(boardIds.map(async (board) => {
     try {
       return [board, await client.bots(board, { kind: "list" })] as const;
@@ -42,7 +44,29 @@ export function refreshBotRuns() {
     if (scope !== old.scope || JSON.stringify(old.boards) !== JSON.stringify(next)) {
       useQueue.setState({ scope, boards: next });
     }
+  }).finally(() => {
+    refreshInFlight = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      refreshBotRuns();
+    }
   });
+}
+
+/** Operator-only bot execution state across every board. The bell and Inbox
+ * read this single store, so both count the same durable execution ids.
+ * Board discovery can emit one event per board in a burst; coalesce those
+ * triggers because every refresh already reads the latest board list. */
+export function refreshBotRuns() {
+  if (refreshInFlight) {
+    refreshQueued = true;
+    return;
+  }
+  if (refreshTimer !== null) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    refreshBotRunsNow();
+  }, 120);
 }
 
 if (typeof window !== "undefined") {
