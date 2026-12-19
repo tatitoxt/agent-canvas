@@ -621,6 +621,7 @@ impl Orchestrator {
             allow_bot_linkage,
             plan_launch,
             false,
+            None,
         )
     }
 
@@ -662,6 +663,7 @@ impl Orchestrator {
             allow_bot_linkage,
             plan_launch,
             false,
+            None,
         )
     }
 
@@ -682,6 +684,7 @@ impl Orchestrator {
         account_id: Option<&str>,
         initial_input: Option<&str>,
         automation: Option<(u64, bool)>,
+        acp_fork_source_session_id: Option<&str>,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         self.spawn_internal(
             None,
@@ -702,6 +705,7 @@ impl Orchestrator {
             false,
             false,
             false,
+            acp_fork_source_session_id,
         )
     }
 
@@ -724,6 +728,7 @@ impl Orchestrator {
         allow_bot_linkage: bool,
         plan_launch: bool,
         restore_provider_session: bool,
+        acp_fork_source_session_id: Option<&str>,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         let prepared_session = if existing_id.is_none() {
             crate::cli_session::prepare_session(command)
@@ -873,9 +878,10 @@ impl Orchestrator {
                     exit_tx.clone(),
                     &pty_env,
                     acp_session_id.clone(),
+                    None,
                 )
             } else if let Some(preallocated_id) = preallocated_id {
-                self.agents.spawn_with_id(
+                self.agents.spawn_with_id_and_acp_session(
                     preallocated_id,
                     name,
                     &cmd_attempt,
@@ -885,6 +891,8 @@ impl Orchestrator {
                     out_tx.clone(),
                     exit_tx.clone(),
                     &pty_env,
+                    None,
+                    acp_fork_source_session_id.map(str::to_string),
                 )
             } else {
                 self.agents.spawn(
@@ -1401,6 +1409,7 @@ impl Orchestrator {
             false,
             false,
             true,
+            None,
         )?;
         crate::control::restore_automation_guardrail(&self.store, &self.agents, &id);
         let _ = self.store.bot_run_agent_restarted(&id);
@@ -1472,6 +1481,7 @@ impl Orchestrator {
             false,
             false,
             true,
+            None,
         );
         let resumed = match resumed {
             Ok(resumed) => resumed,
@@ -1568,6 +1578,7 @@ impl Orchestrator {
             false,
             false,
             false,
+            None,
         );
         let (id, board, ready) = match resumed {
             Ok(value) => value,
@@ -1721,6 +1732,7 @@ impl Orchestrator {
             params.bot_reservation_trusted,
             plan_task.is_some(),
             false,
+            None,
         )?;
         if let Some(task) = &plan_task {
             if let Err(error) = start_plan_launch(&self.store, task.id, &id) {

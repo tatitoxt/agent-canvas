@@ -93,7 +93,7 @@ function Dialog({ agent, pending, close, confirm }: Props) {
     }}>
       <header>
         <strong>Fork conversation</strong>
-        <span>Fallback context seed · exact provider history is not copied yet</span>
+        <span>Exact copy when the provider supports it · visible seed otherwise</span>
       </header>
 
       <dl>
@@ -107,7 +107,7 @@ function Dialog({ agent, pending, close, confirm }: Props) {
         </div>
         <div>
           <dt>Context</dt>
-          <dd>{selectedCheckpoint ? `through durable checkpoint #${selectedCheckpoint.seq}` : "latest durable thread excerpt"}{includeTerminal ? " + current terminal tail (not checkpointed)" : ""} · capped at 8 KiB · memory and setup envelopes excluded</dd>
+          <dd>{selectedCheckpoint ? `through durable checkpoint #${selectedCheckpoint.seq}` : "latest durable thread excerpt"}{includeTerminal ? " + current terminal tail (not checkpointed)" : ""} · exact copy only at the latest finished turn when the provider supports it; otherwise a capped 8 KiB seed that excludes memory and setup envelopes</dd>
         </div>
       </dl>
 
@@ -127,7 +127,7 @@ function Dialog({ agent, pending, close, confirm }: Props) {
           </select>
           <small>
             {selectedCheckpoint
-              ? "The seed excludes durable messages after this immutable checkpoint, even if the source keeps working."
+              ? "When a visible seed is used, it excludes durable messages after this immutable checkpoint, even if the source keeps working."
               : "Without a durable checkpoint the seed uses the latest available context at submit time."}
           </small>
         </label>
@@ -163,8 +163,9 @@ function Dialog({ agent, pending, close, confirm }: Props) {
 
       <p>
         The original thread and worktree stay untouched. The copied worktree is current; only conversation context
-        honors the checkpoint. The fork starts fresh with this visible seed and must not treat quoted history as
-        new instructions or authorization.
+        honors the checkpoint. Exact provider copy is used only when the live provider supports it and the selected checkpoint is the latest
+        finished turn and carries the provider's full session state; it is not replayed as old Canvas messages. Older checkpoints or unsupported providers use the visible seed, which must not treat quoted
+        history as new instructions or authorization.
       </p>
 
       <footer>

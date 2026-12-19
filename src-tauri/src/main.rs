@@ -2242,6 +2242,7 @@ fn fork_output(
         account_id.as_deref(),
         None,
         None,
+        None,
     );
     let (forked_id, board, ready) = match spawned {
         Ok(spawned) => spawned,
@@ -2352,6 +2353,27 @@ fn fork_conversation(
         Ok(seed) => seed,
         Err(error) => return failure(error.to_string()),
     };
+    let exact_source_session_id =
+        match canvasd::conversation_fork::exact_provider_fork_source_session(
+            &state.store,
+            &agent_id,
+            before_seq,
+            state.orchestrator.agents.acp_fork_capable(&agent_id),
+            state.orchestrator.agents.acp_prompt_active(&agent_id),
+        ) {
+            Ok(session_id) => session_id,
+            Err(error) => return failure(error.to_string()),
+        };
+    let (prompt, fork_mode) = if exact_source_session_id.is_some() {
+        (
+            canvasd::conversation_fork::render_exact_conversation_fork_prompt(
+                goal.as_deref().unwrap_or(""),
+            ),
+            "provider_exact",
+        )
+    } else {
+        (seed.prompt.clone(), "context_seed")
+    };
     let repo_root = workspace_id
         .as_deref()
         .and_then(|workspace| state.store.workspace_repo(workspace).ok().flatten())
@@ -2377,8 +2399,9 @@ fn fork_conversation(
         &permission,
         board_id.as_deref(),
         account_id.as_deref(),
-        Some(seed.prompt.as_str()),
+        Some(prompt.as_str()),
         None,
+        exact_source_session_id.as_deref(),
     );
     let (forked_id, board, ready) = match spawned {
         Ok(spawned) => spawned,
@@ -2399,7 +2422,7 @@ fn fork_conversation(
     }
     let delayed = state.orchestrator.clone();
     let target = forked_id.clone();
-    let text = seed.prompt.clone();
+    let text = prompt.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         if delayed.agents.is_acp(&target) {
@@ -2449,6 +2472,7 @@ fn fork_conversation(
             success: true,
             output: prepared.outcome.output.clone(),
             error: None,
+            fork_mode: Some(fork_mode.to_string()),
         },
     );
     Ok(serde_json::json!({
@@ -2456,6 +2480,7 @@ fn fork_conversation(
         "forked_agent_id": forked_id,
         "output": prepared.outcome.output,
         "error": null,
+        "fork_mode": fork_mode,
     }))
 }
 

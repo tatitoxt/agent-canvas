@@ -418,7 +418,9 @@ export type ForkOutputResult = {
   error?: string | null;
 };
 
-export type ForkConversationResult = ForkOutputResult;
+export type ForkConversationResult = ForkOutputResult & {
+  fork_mode?: "provider_exact" | "context_seed" | string | null;
+};
 
 export type ServerMsg =
   | { type: "spawn_failed"; name: string; message: string }

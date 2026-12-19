@@ -373,6 +373,7 @@ fn execute_spawn_job(
         bot_reservation_trusted,
         plan_task_id.is_some(),
         false,
+        None,
     ) {
         Ok((id, board, ready)) => {
             if let Some(task) = &plan_task {
@@ -612,6 +613,7 @@ pub(crate) fn handle_resume_agent(
         false,
         false,
         true,
+        None,
     ) {
         Ok((id, board, ready)) => {
             canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
@@ -739,6 +741,7 @@ pub(crate) fn handle_fresh_agent_session(
         false,
         false,
         false,
+        None,
     ) {
         Ok((id, board, ready)) => {
             if let Err(error) = state.store.automation_supersede_agent(&agent_id) {
@@ -1506,6 +1509,7 @@ fn fork_agent_copy(
     agent_id: &str,
     initial_input: Option<String>,
     origin_thread_id: Option<String>,
+    acp_fork_source_session_id: Option<String>,
 ) -> Result<(String, String), String> {
     let row = match state.store.agent_record(agent_id) {
         Ok(Some(row)) => row,
@@ -1542,6 +1546,7 @@ fn fork_agent_copy(
         account_id.as_deref(),
         initial_input.as_deref(),
         None,
+        acp_fork_source_session_id.as_deref(),
     ) {
         Ok((forked_id, board, ready)) => {
             let _ = ready.send(());
@@ -1625,7 +1630,7 @@ pub(crate) fn handle_fork_output(
                 error,
             });
         };
-    match fork_agent_copy(state, send_control, &agent_id, None, None) {
+    match fork_agent_copy(state, send_control, &agent_id, None, None, None) {
         Ok((forked_id, output)) => finish(true, Some(forked_id), output, None),
         Err(error) => finish(false, None, String::new(), Some(error)),
     }
@@ -1640,17 +1645,21 @@ pub(crate) fn handle_fork_conversation(
     before_seq: Option<i64>,
     request_id: Option<String>,
 ) {
-    let finish =
-        |success: bool, forked_agent_id: Option<String>, output: String, error: Option<String>| {
-            send_control(ServerMsg::ForkConversationResult {
-                request_id: request_id.clone(),
-                agent_id: agent_id.clone(),
-                forked_agent_id,
-                success,
-                output,
-                error,
-            });
-        };
+    let finish = |success: bool,
+                  forked_agent_id: Option<String>,
+                  output: String,
+                  error: Option<String>,
+                  fork_mode: Option<String>| {
+        send_control(ServerMsg::ForkConversationResult {
+            request_id: request_id.clone(),
+            agent_id: agent_id.clone(),
+            forked_agent_id,
+            success,
+            output,
+            error,
+            fork_mode,
+        });
+    };
     let source_name = match state.store.agent_record(&agent_id) {
         Ok(Some(row)) => row.1,
         Ok(None) => {
@@ -1659,11 +1668,12 @@ pub(crate) fn handle_fork_conversation(
                 None,
                 String::new(),
                 Some("agent session not found".into()),
+                None,
             );
             return;
         }
         Err(error) => {
-            finish(false, None, String::new(), Some(error.to_string()));
+            finish(false, None, String::new(), Some(error.to_string()), None);
             return;
         }
     };
@@ -1684,19 +1694,50 @@ pub(crate) fn handle_fork_conversation(
     ) {
         Ok(seed) => seed,
         Err(error) => {
-            finish(false, None, String::new(), Some(error.to_string()));
+            finish(false, None, String::new(), Some(error.to_string()), None);
             return;
         }
+    };
+    let exact_source_session_id =
+        match canvasd::conversation_fork::exact_provider_fork_source_session(
+            &state.store,
+            &agent_id,
+            before_seq,
+            state.agents.acp_fork_capable(&agent_id),
+            state.agents.acp_prompt_active(&agent_id),
+        ) {
+            Ok(session_id) => session_id,
+            Err(error) => {
+                finish(false, None, String::new(), Some(error.to_string()), None);
+                return;
+            }
+        };
+    let (prompt, fork_mode) = if exact_source_session_id.is_some() {
+        (
+            canvasd::conversation_fork::render_exact_conversation_fork_prompt(
+                goal.as_deref().unwrap_or(""),
+            ),
+            "provider_exact",
+        )
+    } else {
+        (seed.prompt, "context_seed")
     };
     match fork_agent_copy(
         state,
         send_control,
         &agent_id,
-        Some(seed.prompt),
+        Some(prompt),
         seed.origin_thread_id,
+        exact_source_session_id,
     ) {
-        Ok((forked_id, output)) => finish(true, Some(forked_id), output, None),
-        Err(error) => finish(false, None, String::new(), Some(error)),
+        Ok((forked_id, output)) => finish(
+            true,
+            Some(forked_id),
+            output,
+            None,
+            Some(fork_mode.to_string()),
+        ),
+        Err(error) => finish(false, None, String::new(), Some(error), None),
     }
 }
 

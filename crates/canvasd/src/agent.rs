@@ -1410,6 +1410,18 @@ impl AgentManager {
         self.acp_service()?.cancel_prompt(agent_id)
     }
 
+    pub fn acp_prompt_active(&self, agent_id: &str) -> bool {
+        self.acp_service()
+            .map(|service| service.prompt_active(agent_id))
+            .unwrap_or(false)
+    }
+
+    pub fn acp_fork_capable(&self, agent_id: &str) -> bool {
+        self.acp_service()
+            .map(|service| service.fork_capable(agent_id))
+            .unwrap_or(false)
+    }
+
     /// Claim the single ordered ACP event stream. Exactly one control-plane
     /// consumer may persist model output; a second claim is an error rather
     /// than a silently duplicated durable writer.
@@ -2119,7 +2131,7 @@ impl AgentManager {
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
         self.spawn_with_id_and_acp_session(
-            id, name, command, cwd, repo_root, permission, out_tx, exit_tx, pty_env, None,
+            id, name, command, cwd, repo_root, permission, out_tx, exit_tx, pty_env, None, None,
         )
     }
 
@@ -2140,6 +2152,7 @@ impl AgentManager {
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
         acp_session_id: Option<String>,
+        acp_fork_source_session_id: Option<String>,
     ) -> Result<AgentId> {
         let rel = sanitize_relpath(cwd)?;
         let mut replay_disk = false;
@@ -2199,6 +2212,7 @@ impl AgentManager {
             pty_env,
             replay_disk,
             acp_session_id,
+            acp_fork_source_session_id,
         )
     }
 
@@ -2218,6 +2232,7 @@ impl AgentManager {
         pty_env: &[(String, String)],
         replay_disk: bool,
         acp_session_id: Option<String>,
+        acp_fork_source_session_id: Option<String>,
     ) -> Result<AgentId> {
         // Allowlisted env: the PTY does not inherit arbitrary session env.
         // Collected into a Vec so the identical list can either populate a
@@ -2298,6 +2313,7 @@ impl AgentManager {
                 &env,
                 exit_tx,
                 acp_session_id,
+                acp_fork_source_session_id,
             );
         }
 
@@ -2423,6 +2439,7 @@ impl AgentManager {
         env: &[(String, String)],
         exit_tx: tokio::sync::mpsc::UnboundedSender<AgentId>,
         acp_session_id: Option<String>,
+        acp_fork_source_session_id: Option<String>,
     ) -> Result<AgentId> {
         let service = self.acp_service()?;
         let control_plane_claimed = self
@@ -2435,6 +2452,17 @@ impl AgentManager {
             control_plane_claimed,
             "ACP control plane is not initialized for this agent manager"
         );
+        let acp_session_id = if let Some(source_session_id) = acp_fork_source_session_id {
+            Some(crate::acp::fork_session_blocking(
+                structured_command,
+                spawn_dir,
+                &source_session_id,
+                env,
+                std::time::Duration::from_secs(30),
+            )?)
+        } else {
+            acp_session_id
+        };
         let agent = Agent {
             id: id.clone(),
             name: name.to_string(),

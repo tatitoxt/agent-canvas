@@ -974,10 +974,11 @@ describe("CanvasClient git ship", () => {
         success: true,
         output: "copied",
         error: null,
+        fork_mode: "provider_exact",
       }),
     } as MessageEvent);
 
-    await expect(forked).resolves.toMatchObject({ success: true, forked_agent_id: "agent-b" });
+    await expect(forked).resolves.toMatchObject({ success: true, forked_agent_id: "agent-b", fork_mode: "provider_exact" });
   });
 
   it("rejects conversation fork before sending when the daemon does not advertise it", async () => {

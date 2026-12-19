@@ -97,6 +97,7 @@ enum SessionPhase {
 struct SharedSessionState {
     phase: SessionPhase,
     prompt_active: bool,
+    fork_capable: bool,
 }
 
 impl SharedSessionState {
@@ -104,6 +105,7 @@ impl SharedSessionState {
         Self {
             phase: SessionPhase::Starting,
             prompt_active: false,
+            fork_capable: false,
         }
     }
 }
@@ -292,6 +294,24 @@ impl AcpConversationService {
             .map_err(|_| anyhow::anyhow!("ACP conversation service is closed"))
     }
 
+    pub fn prompt_active(&self, agent_id: &str) -> bool {
+        self.inner
+            .states
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .is_some_and(|state| state.prompt_active)
+    }
+
+    pub fn fork_capable(&self, agent_id: &str) -> bool {
+        self.inner
+            .states
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .is_some_and(|state| state.fork_capable)
+    }
+
     pub fn shutdown_session(&self, agent_id: &str) -> Result<()> {
         {
             let mut states = self.inner.states.lock().unwrap();
@@ -375,6 +395,12 @@ impl Actor {
         }
     }
 
+    fn set_fork_capable(&self, agent_id: &str, capable: bool) {
+        if let Some(state) = self.states.lock().unwrap().get_mut(agent_id) {
+            state.fork_capable = capable;
+        }
+    }
+
     fn clear_prompt(&self, agent_id: &str) {
         if let Some(state) = self.states.lock().unwrap().get_mut(agent_id) {
             state.prompt_active = false;
@@ -449,6 +475,11 @@ impl Actor {
                 agent_info,
             } => {
                 self.set_running(agent_id);
+                let fork_capable = agent_capabilities
+                    .get("sessionCapabilities")
+                    .and_then(|capabilities| capabilities.get("fork"))
+                    .is_some_and(|fork| !fork.is_null());
+                self.set_fork_capable(agent_id, fork_capable);
                 self.emit(AcpConversationEvent::SessionStarted {
                     agent_id: agent_id.to_string(),
                     session_id,

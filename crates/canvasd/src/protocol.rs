@@ -1275,8 +1275,9 @@ pub enum ServerMsg {
         error: Option<String>,
     },
     /// Correlated result for a ForkConversation request. The forked agent uses
-    /// a copied worktree and receives a bounded historical context seed; exact
-    /// provider history is not claimed unless a future adapter reports it.
+    /// a copied worktree. `fork_mode` distinguishes a completed provider-native
+    /// session/fork from the bounded historical context-seed fallback; Canvas
+    /// never labels the seed as exact provider history.
     ForkConversationResult {
         request_id: Option<String>,
         agent_id: String,
@@ -1284,6 +1285,10 @@ pub enum ServerMsg {
         success: bool,
         output: String,
         error: Option<String>,
+        /// `provider_exact` only when the provider advertised and completed
+        /// session/fork; `context_seed` for the explicit fallback.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fork_mode: Option<String>,
     },
     /// Vault file listing (VaultList answer): "sub/path.md" entries.
     /// Vault/repo-relative paths are always forward-slash joined on the

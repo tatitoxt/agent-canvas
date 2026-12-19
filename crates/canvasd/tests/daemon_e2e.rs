@@ -5894,6 +5894,114 @@ for line in sys.stdin:
 }
 
 #[cfg(unix)]
+fn acp_exact_fork_fixture() -> std::path::PathBuf {
+    acp_exact_fork_fixture_with_persistence(true)
+}
+
+#[cfg(unix)]
+fn acp_memory_only_exact_fork_fixture() -> std::path::PathBuf {
+    acp_exact_fork_fixture_with_persistence(false)
+}
+
+#[cfg(unix)]
+fn acp_exact_fork_fixture_with_persistence(persist_forked: bool) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "canvasd-acp-exact-fork-fixture-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("acp-exact-fork-fixture");
+    let script = r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+state_path = Path(__file__).with_name("fork-state.json")
+
+def load_state():
+    if state_path.exists():
+        return json.loads(state_path.read_text())
+    return {"sessions": {}}
+
+def save_state(state):
+    state_path.write_text(json.dumps(state))
+
+def send(value):
+    sys.stdout.write(json.dumps(value) + "\n")
+    sys.stdout.flush()
+
+def prompt_text(params):
+    return "".join(
+        block.get("text", "")
+        for block in params.get("prompt", [])
+        if isinstance(block, dict) and block.get("type") == "text"
+    )
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    params = msg.get("params", {})
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{
+            "protocolVersion":1,
+            "agentCapabilities":{
+                "loadSession": True,
+                "sessionCapabilities": {"resume": {}, "fork": {}}
+            },
+            "agentInfo":{"name":"exact-fork-fixture","version":"1"}
+        }})
+    elif method == "session/new":
+        state = load_state()
+        state["sessions"]["fixture-source-session"] = []
+        save_state(state)
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"fixture-source-session"}})
+    elif method == "session/fork":
+        source = params.get("sessionId", "")
+        state = load_state()
+        if source not in state["sessions"]:
+            send({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32602,"message":"missing source session"}})
+            continue
+        forked = "fixture-forked-session"
+        if PERSIST_FORKED_PLACEHOLDER:
+            state["sessions"][forked] = list(state["sessions"][source])
+        save_state(state)
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":forked}})
+    elif method in ("session/resume", "session/load"):
+        session_id = params.get("sessionId", "")
+        state = load_state()
+        if session_id not in state["sessions"]:
+            send({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32602,"message":"missing resumed session"}})
+        else:
+            send({"jsonrpc":"2.0","id":msg["id"],"result":{}})
+    elif method == "session/prompt":
+        session_id = params.get("sessionId", "")
+        text = prompt_text(params)
+        state = load_state()
+        history = state["sessions"].setdefault(session_id, [])
+        copied_original = any("original durable question" in item for item in history)
+        history.append(text)
+        save_state(state)
+        if session_id == "fixture-forked-session" and copied_original:
+            reply = "exact history visible: original durable question"
+        else:
+            reply = "fixture reply: " + text
+        send({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId": session_id,
+            "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":reply}}
+        }})
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn"}})
+"#;
+    let script = script.replace(
+        "PERSIST_FORKED_PLACEHOLDER",
+        if persist_forked { "True" } else { "False" },
+    );
+    std::fs::write(&path, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_original() {
     let fixture = acp_echo_permission_fixture();
@@ -6020,6 +6128,7 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
         .find(|m| m["type"] == "fork_conversation_result")
         .unwrap_or_else(|| panic!("conversation fork result missing: {fork_messages:?}"));
     assert_eq!(result["success"], true, "fork failed: {result:?}");
+    assert_eq!(result["fork_mode"], "context_seed");
     let forked_id = result["forked_agent_id"]
         .as_str()
         .expect("forked id")
@@ -6156,6 +6265,218 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
             .unwrap_or_default()
             .contains("selected conversation checkpoint is no longer available"),
         "unexpected stale checkpoint error: {stale:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conversation_fork_uses_capability_gated_exact_provider_fork_at_latest_turn() {
+    let fixture = acp_exact_fork_fixture();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let canvas_id = initial
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("snapshot")["canvas_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent_id = spawn_control_agent(&mut ws, "exact-fork-source", &command).await;
+
+    let data =
+        base64::engine::general_purpose::STANDARD.encode("original durable question".as_bytes());
+    ws.send(Message::Text(
+        json!({
+            "cmd":"coordinator_input", "request_id":"exact-fork-source-input",
+            "canvas_id":canvas_id, "board_id":"main", "agent_id":agent_id,
+            "data":data, "input_mode":"prompt_text"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let source_events = wait_for_thread_events_matching(
+        &mut ws,
+        &agent_id,
+        "exact-fork-source-events",
+        Duration::from_secs(8),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "fixture reply: original durable question"
+            })
+        },
+    )
+    .await;
+    let checkpoint_seq = source_events
+        .iter()
+        .find(|event| event["kind"] == "model_message")
+        .and_then(|event| event["seq"].as_i64())
+        .expect("finished checkpoint sequence");
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"fork_conversation", "request_id":"exact-conversation-fork",
+            "agent_id":agent_id, "goal":"continue exactly", "include_terminal":false,
+            "before_seq":checkpoint_seq + 1
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let messages = collect_until(&mut ws, Duration::from_secs(12), |m| {
+        m["type"] == "fork_conversation_result" && m["request_id"] == "exact-conversation-fork"
+    })
+    .await;
+    let result = messages
+        .iter()
+        .find(|m| m["type"] == "fork_conversation_result")
+        .unwrap_or_else(|| panic!("exact fork result missing: {messages:?}"));
+    assert_eq!(result["success"], true, "exact fork failed: {result:?}");
+    assert_eq!(result["fork_mode"], "provider_exact");
+    let forked_id = result["forked_agent_id"]
+        .as_str()
+        .expect("forked id")
+        .to_string();
+
+    let fork_events = wait_for_thread_events_matching(
+        &mut ws,
+        &forked_id,
+        "exact-conversation-fork-events",
+        Duration::from_secs(10),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "system_input"
+                    && event["body"].as_str().is_some_and(|body| {
+                        body.contains("Canvas forked the prior provider session exactly")
+                            && body.contains("Operator goal: continue exactly")
+                            && !body.contains("Durable conversation excerpt")
+                    })
+            }) && events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "exact history visible: original durable question"
+            })
+        },
+    )
+    .await;
+    assert!(
+        fork_events
+            .iter()
+            .any(|event| event["kind"] == "model_message"),
+        "exact fork model response missing: {fork_events:?}"
+    );
+
+    let source_after = read_thread_events(&mut ws, "exact-fork-source-after", &agent_id).await;
+    assert!(
+        !source_after["data"]["events"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .any(|event| event["body"]
+                .as_str()
+                .is_some_and(|body| body.contains("Operator goal: continue exactly"))),
+        "exact fork prompt leaked into the source thread: {source_after:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conversation_fork_fails_closed_when_exact_copy_is_process_local() {
+    let fixture = acp_memory_only_exact_fork_fixture();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let canvas_id = initial
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("snapshot")["canvas_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent_id = spawn_control_agent(&mut ws, "memory-only-fork-source", &command).await;
+    let data =
+        base64::engine::general_purpose::STANDARD.encode("original durable question".as_bytes());
+    ws.send(Message::Text(
+        json!({
+            "cmd":"coordinator_input", "request_id":"memory-only-fork-input",
+            "canvas_id":canvas_id, "board_id":"main", "agent_id":agent_id,
+            "data":data, "input_mode":"prompt_text"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    wait_for_thread_events_matching(
+        &mut ws,
+        &agent_id,
+        "memory-only-fork-source-events",
+        Duration::from_secs(8),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "fixture reply: original durable question"
+            })
+        },
+    )
+    .await;
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"fork_conversation", "request_id":"memory-only-exact-fork",
+            "agent_id":agent_id, "goal":"continue exactly", "include_terminal":false
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let messages = collect_until(&mut ws, Duration::from_secs(12), |m| {
+        m["type"] == "fork_conversation_result" && m["request_id"] == "memory-only-exact-fork"
+    })
+    .await;
+    let result = messages
+        .iter()
+        .find(|m| m["type"] == "fork_conversation_result")
+        .unwrap_or_else(|| panic!("memory-only exact fork result missing: {messages:?}"));
+    assert_eq!(
+        result["success"], false,
+        "process-local exact copy unexpectedly succeeded: {result:?}"
+    );
+    assert!(
+        result["forked_agent_id"].is_null(),
+        "failed exact validation still registered a fork: {result:?}"
+    );
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("did not survive a fresh restore"),
+        "unexpected process-local fork error: {result:?}"
     );
 }
 
