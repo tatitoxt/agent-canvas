@@ -114,7 +114,12 @@ The child's report comes back as a `CANVAS_RESULT: <text>` PTY line →
 reminder occurrences and durable run executions. Profiles are stored in SQLite
 and frozen into each run snapshot, so editing a bot does not rewrite the audit
 of work already launched. Bot instructions and memory are prompt context, not
-credentials; connector access remains mediated by explicit grants.
+credentials; connector access remains mediated by explicit grants. A profile
+may also pin `account_id` and `model`. The account must already exist and
+belong to the bot's CLI; deleting it later makes save/reserve fail closed
+instead of using the machine default sign-in. Claude/Codex models use the same
+conservative id grammar as explicit `<cli> --model <id>` launches and are
+frozen into the run profile with the account.
 
 `reserve` is transactional before process launch. Current operator clients do
 not send it as a separate pre-launch RPC when `bot_atomic_launch` is
