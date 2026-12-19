@@ -142,6 +142,8 @@ test("Spaces support keyboard rename and keyboard deletion of empty boards", asy
   let noiseDeleted = false;
   try {
     await boot(page);
+    await expect.poll(() => botRunListFrames.length, { timeout: 3_000 }).toBeGreaterThan(0);
+    const initialBotRunReads = botRunListFrames.length;
     // Deleting many Spaces while this client is open used to fan out enough
     // bot-run refreshes to exhaust the shared control-input budget. Interactive
     // board edits must still reach the daemon after that burst.
@@ -161,7 +163,7 @@ test("Spaces support keyboard rename and keyboard deletion of empty boards", asy
     await input.press("Enter");
     await expect(spaces.locator(`[data-board-tab='${id}']`)).toHaveAttribute("title", new RegExp(`^${renamed}`));
     expect(renameFrames).toEqual([renamed]);
-    expect(botRunListFrames.length).toBeGreaterThan(0);
+    await expect.poll(() => botRunListFrames.length, { timeout: 3_000 }).toBeGreaterThan(initialBotRunReads);
     expect(botRunListFrames.length).toBeLessThanOrEqual(4);
     expect(botRunListFrames).not.toContain("list");
 
