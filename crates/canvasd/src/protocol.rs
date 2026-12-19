@@ -1195,6 +1195,12 @@ pub enum ServerMsg {
         /// Detected account/model per CLI, best-effort from the CLI's own
         /// config files — `unknown` fields are simply absent.
         cli_identities: std::collections::HashMap<String, CliIdentity>,
+        /// Whether each known agent CLI binary is currently executable on
+        /// this host's PATH. Availability is separate from identity: a CLI may
+        /// be installed but not signed in, and absence means not detected,
+        /// never an inference about licenses or accounts.
+        #[serde(default)]
+        cli_availability: std::collections::HashMap<String, bool>,
     },
     /// A named account was registered.
     AccountCreated {

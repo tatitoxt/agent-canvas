@@ -837,6 +837,10 @@ export type BoardState = {
   dismissedRecoveryBackups: Record<string, true>;
   dismissBoardRecoveryNotice: () => void;
   cliIdentities: Record<string, { account?: string | null; model?: string | null; source?: string | null }>;
+  /** Known agent CLI binaries visible on the daemon host PATH. Null means
+   * the connected daemon predates availability reporting, so clients must not
+   * present every CLI as absent. */
+  cliAvailability: Record<string, boolean> | null;
   /** Registered named CLI accounts (id → account). */
   accounts: Record<string, { account_id: string; cli: string; label: string }>;
   /** PTY bytes produced per usage key since this client connected — the
@@ -1518,6 +1522,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     persistCanvasValue(DISMISSED_RECOVERY_BACKUPS_KEY, canvasId, dismissed);
   },
   cliIdentities: {},
+  cliAvailability: null,
   accounts: {},
   memories: {},
   memoryCards: {},

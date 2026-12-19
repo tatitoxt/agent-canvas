@@ -1,9 +1,7 @@
 import { useMemo } from "react";
-import { CLI_PROVIDERS, cliProviderLabel } from "../lib/cliProviders";
+import { CLI_PROVIDERS, FALLBACK_CLIS, cliProviderLabel } from "../lib/cliProviders";
 import { cliBin, useBoard, type LiveWorkspace } from "../store/board";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
-
-const FALLBACK_CLIS = ["claude", "codex", "gemini", "aider", "goose", "amp", "opencode", "cursor-agent"];
 
 function formatBytes(n: number): string {
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
