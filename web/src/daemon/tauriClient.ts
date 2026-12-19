@@ -397,6 +397,8 @@ export class TauriCanvasClient {
     idle_secs?: number;
     on_approval?: string;
     interval_secs?: number;
+    account_id?: string;
+    model?: string;
   }) {
     void invoke("create_automation", {
       name: a.name,
@@ -407,6 +409,8 @@ export class TauriCanvasClient {
       idleSecs: a.idle_secs ?? null,
       onApproval: a.on_approval ?? null,
       intervalSecs: a.interval_secs ?? null,
+      accountId: a.account_id ?? null,
+      model: a.model ?? null,
     }).catch(console.error);
   }
 

@@ -1273,6 +1273,8 @@ export type BoardState = {
     idle_secs?: number;
     on_approval?: string;
     interval_secs?: number;
+    account_id?: string;
+    model?: string;
   }) => void;
   runAutomation: (automationId: string) => boolean | Promise<boolean> | undefined;
   deleteAutomation: (automationId: string) => void;

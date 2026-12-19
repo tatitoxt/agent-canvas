@@ -3054,6 +3054,8 @@ fn create_automation(
     idle_secs: Option<u64>,
     on_approval: Option<String>,
     interval_secs: Option<u64>,
+    account_id: Option<String>,
+    model: Option<String>,
 ) -> Result<String, String> {
     mark_workspace_trusted(&state);
     let level = canvasd::protocol::normalize_permission(permission.as_deref());
@@ -3077,6 +3079,8 @@ fn create_automation(
             idle,
             policy,
             interval,
+            account_id.as_deref(),
+            model.as_deref(),
         )
         .map_err(|e| e.to_string())?;
     if let Ok(Some(row)) = state.store.automation_row(&id) {
@@ -3125,7 +3129,13 @@ fn run_automation_row(
         _,
         _,
         _,
+        account_id,
+        model,
     ) = row;
+    let launch_command = model
+        .as_deref()
+        .map(|model| format!("{command} --model {model}"))
+        .unwrap_or_else(|| command.clone());
     let launch_agent_id = preallocated_agent_id.unwrap_or_else(canvasd::agent::new_agent_id);
     if due.is_none() {
         state
@@ -3138,12 +3148,12 @@ fn run_automation_row(
         .spawn_fresh_with_id(
             &launch_agent_id,
             &name,
-            &command,
+            &launch_command,
             ".",
             workspace_id.as_deref(),
             &permission,
             None,
-            None,
+            account_id.as_deref(),
             // The prompt rides the fallback state: a chain fallback before
             // injection re-runs the automation on the replacement CLI.
             Some(&prompt),
@@ -3179,7 +3189,7 @@ fn run_automation_row(
     if let Err(e) = receipt {
         eprintln!("automation receipt unavailable {e}");
     }
-    if let Ok(Some((_, _, _, _, _, _, _, _, last_run_at, _, next_run_at))) =
+    if let Ok(Some((_, _, _, _, _, _, _, _, last_run_at, _, next_run_at, _, _))) =
         state.store.automation_row(&automation_id)
     {
         emit_control(
@@ -3200,7 +3210,7 @@ fn run_automation_row(
         &ServerMsg::Spawned {
             agent_id: id.clone(),
             name,
-            command,
+            command: launch_command.clone(),
             permission,
             workspace_id,
             board_id: run_board,

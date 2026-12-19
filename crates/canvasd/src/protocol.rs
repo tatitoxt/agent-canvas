@@ -560,6 +560,13 @@ pub enum ClientMsg {
         on_approval: Option<String>,
         /// Re-run automatically every N seconds (schedule); null = manual.
         interval_secs: Option<u64>,
+        /// Optional named CLI account. Stale ids fail closed at launch rather
+        /// than falling back to the machine's default sign-in.
+        #[serde(default)]
+        account_id: Option<String>,
+        /// Optional Claude/Codex model stored separately from the base CLI.
+        #[serde(default)]
+        model: Option<String>,
     },
     /// Run a saved automation once: spawns its agent and injects the prompt.
     RunAutomation {
@@ -1465,6 +1472,10 @@ pub struct SnapshotAutomation {
     pub last_run_at: Option<String>,
     pub interval_secs: Option<u64>,
     pub next_run_at: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// A deliverable produced by an agent (or dropped in by the user):

@@ -2992,6 +2992,8 @@ fn handle_client_msg_scoped(
             idle_secs,
             on_approval,
             interval_secs,
+            account_id,
+            model,
         } => handlers::automations::handle_create_automation(
             state,
             send_control,
@@ -3003,6 +3005,8 @@ fn handle_client_msg_scoped(
             idle_secs,
             on_approval,
             interval_secs,
+            account_id,
+            model,
         ),
         ClientMsg::RunAutomation { automation_id } => {
             handlers::automations::handle_run_automation(state, send_control, automation_id)
@@ -3448,7 +3452,13 @@ fn run_automation_row(
         _,
         _,
         _,
+        account_id,
+        model,
     ) = row;
+    let launch_command = model
+        .as_deref()
+        .map(|model| format!("{command} --model {model}"))
+        .unwrap_or_else(|| command.clone());
     let launch_agent_id = preallocated_agent_id.unwrap_or_else(canvasd::agent::new_agent_id);
     if due.is_none() {
         if let Err(error) = state.store.automation_manual_reserved(
@@ -3469,12 +3479,12 @@ fn run_automation_row(
         None,
         Some(&launch_agent_id),
         &name,
-        &command,
+        &launch_command,
         ".",
         workspace_id.as_deref(),
         &permission,
         None,
-        None,
+        account_id.as_deref(),
         // The prompt rides the fallback state: a chain fallback before
         // injection re-runs the automation on the replacement CLI.
         Some(&prompt),
@@ -3504,7 +3514,7 @@ fn run_automation_row(
                 warn!(error=%e,"automation receipt unavailable");
             }
             let run_stamp = state.store.automation_row(&automation_id).ok().flatten();
-            if let Some((_, _, _, _, _, _, _, _, last_run_at, _, next_run_at)) = run_stamp {
+            if let Some((_, _, _, _, _, _, _, _, last_run_at, _, next_run_at, _, _)) = run_stamp {
                 let _ = state.events.send(Event::Control(ServerMsg::AutomationRan {
                     automation_id: automation_id.clone(),
                     last_run_at,
@@ -3520,7 +3530,7 @@ fn run_automation_row(
                 private,
                 agent_id: agent_id.clone(),
                 name,
-                command,
+                command: launch_command.clone(),
                 permission,
                 workspace_id,
                 board_id: run_board,

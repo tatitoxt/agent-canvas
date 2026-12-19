@@ -11,6 +11,7 @@ import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
 import { useBoard, PERMISSION_LEVELS, type Guardrails } from "../store/board";
 import { GUARDRAIL_ROWS, guardrailApprovalPolicy, guardrailIdleSecs } from "./guardrailRows";
+import { modelsFor } from "../store/canvasTask";
 
 const input: React.CSSProperties = {
   width: "100%",
@@ -48,6 +49,7 @@ export function AutomationsPanel() {
   const onBoard = useBoard((s) => !!s.panelNodes[s.activeBoard]?.["panel-automations"]);
   const automations = useBoard((s) => s.automations);
   const workspaces = useBoard((s) => s.workspaces);
+  const accounts = useBoard((s) => s.accounts);
   const createAutomation = useBoard((s) => s.createAutomation);
   const runAutomation = useBoard((s) => s.runAutomation);
   const deleteAutomation = useBoard((s) => s.deleteAutomation);
@@ -61,6 +63,8 @@ export function AutomationsPanel() {
   const [onApproval, setOnApproval] = useState("hold");
   const [everyMins, setEveryMins] = useState("");
   const [workspaceId, setWorkspaceId] = useState("");
+  const [accountId, setAccountId] = useState("");
+  const [model, setModel] = useState("");
   const [creating, setCreating] = useState(false);
   const [guardOpen, setGuardOpen] = useState(false);
   const guardrails = useBoard((s) => s.guardrails);
@@ -70,6 +74,9 @@ export function AutomationsPanel() {
   const defaultOnApproval = guardrailApprovalPolicy(guardrails.onNotAllowed);
   const wsList = Object.values(workspaces);
   const list = Object.values(automations);
+  const providerAccounts = Object.values(accounts).filter((a) => a.cli === command);
+  const models = modelsFor(command);
+  const modelValid = !model || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(model);
 
   const seededDefaults = useRef(false);
   useEffect(() => {
@@ -84,7 +91,7 @@ export function AutomationsPanel() {
   }, [creating, defaultIdleSecs, defaultOnApproval]);
 
   const save = () => {
-    if (!name.trim() || !prompt.trim()) return;
+    if (!name.trim() || !prompt.trim() || !modelValid) return;
     createAutomation({
       name: name.trim(),
       prompt: prompt.trim(),
@@ -94,9 +101,13 @@ export function AutomationsPanel() {
       on_approval: onApproval,
       workspace_id: workspaceId || undefined,
       interval_secs: (parseInt(everyMins, 10) || 0) * 60 || undefined,
+      account_id: accountId || undefined,
+      model: model || undefined,
     });
     setName("");
     setPrompt("");
+    setAccountId("");
+    setModel("");
     setEveryMins("");
     setCreating(false);
   };
@@ -175,11 +186,32 @@ export function AutomationsPanel() {
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
             />
-            <select style={input} value={command} onChange={(e) => setCommand(e.target.value)}>
+            <select style={input} aria-label="Automation agent" value={command} onChange={(e) => { setCommand(e.target.value); setModel(""); setAccountId(""); }}>
               {AGENT_COMMANDS.map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>
+            {models.length > 0 && <>
+              <input
+                style={input}
+                list="automation-model-choices"
+                aria-label="Automation model"
+                placeholder="default model"
+                title="Choose a suggestion or enter a model ID available on the selected account"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+              />
+              <datalist id="automation-model-choices">{models.map((m) => <option key={m} value={m} />)}</datalist>
+              {!modelValid && <div role="alert" style={{ fontSize: "var(--cv-text-xxs)", color: "#ff9676", marginTop: -4, marginBottom: 6 }}>Use one model ID with letters, numbers, dots, underscores or hyphens.</div>}
+            </>}
+            {providerAccounts.length > 0 && (
+              <select style={input} aria-label="Automation sign-in" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+                <option value="">machine default sign-in</option>
+                {providerAccounts.map((a) => (
+                  <option key={a.account_id} value={a.account_id}>@{a.label}</option>
+                ))}
+              </select>
+            )}
             {wsList.length > 0 && (
               <select style={input} value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
                 <option value="">board repo</option>
@@ -216,6 +248,7 @@ export function AutomationsPanel() {
             <button
               className="cv-mini-btn"
               style={{ color: "var(--cv-done)" }}
+              disabled={!name.trim() || !prompt.trim() || !modelValid}
               onClick={save}
             >
               save automation
@@ -274,7 +307,8 @@ export function AutomationsPanel() {
               {a.prompt}
             </div>
             <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", marginTop: 2 }}>
-              {a.command} · {a.permission} · hang {a.idle_secs}s · gated: {a.on_approval}
+              {a.command}{a.model ? ` --model ${a.model}` : ""} · {a.permission} · hang {a.idle_secs}s · gated: {a.on_approval}
+              {a.account_id ? ` · ${accounts[a.account_id] ? "@" + accounts[a.account_id].label : "missing account"}` : ""}
               {a.interval_secs ? ` · every ${Math.round(a.interval_secs / 60)}m` : ""}
               {a.last_run_at ? ` · ran ${a.last_run_at.slice(0, 16)}` : " · never ran"}
             </div>
