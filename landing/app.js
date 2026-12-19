@@ -1,14 +1,13 @@
 /* ============================================================
-   BRAND TOKEN — cambiar UNA sola constante cuando haya nombre.
-   Todo el sitio usa [[BRAND]] en el HTML y este script lo
-   reemplaza en todos los nodos con [data-brand] + <title>.
+   BRAND TOKEN — change this one constant when the final name lands.
+   The HTML uses [[BRAND]] in visible text and metadata; this script
+   replaces it in [data-brand], meta content attributes, and <title>.
    ============================================================ */
 const BRAND = "Siurana";
 
-/* Descarga dinámica desde GitHub Releases. Los nombres exactos de
-   los assets cambian con la versión, así que se resuelven por tipo
-   de archivo y plataforma; si no hay release disponible, el fallback
-   es la página de releases. */
+/* Dynamic download resolution from GitHub Releases. Exact asset names
+   change with versions, so they are resolved by file type/platform;
+   if no release is available, the fallback is the releases page. */
 const RELEASE_PAGE = "https://github.com/tatitoxt/agent-canvas/releases/latest";
 const RELEASE_API = "https://api.github.com/repos/tatitoxt/agent-canvas/releases/latest";
 
@@ -21,9 +20,13 @@ const ASSET_RULES = {
     { pattern: /(?:windows|win|x64|x86_64|setup|nsis).*\.(?:exe|msi)$/i, score: 3 },
     { pattern: /\.(?:exe|msi)$/i, score: 1 },
   ],
+  linux: [
+    { pattern: /(?:linux|x86_64|amd64).*\.(?:AppImage|deb)$/i, score: 3 },
+    { pattern: /\.(?:AppImage|deb)$/i, score: 1 },
+  ],
 };
 
-const resolvedDownloads = { macos: null, windows: null };
+const resolvedDownloads = { macos: null, windows: null, linux: null };
 
 function bestAsset(assets, platform) {
   let best = null;
@@ -56,7 +59,7 @@ const downloadResolution = (async () => {
       if (asset?.browser_download_url) resolvedDownloads[platform] = asset.browser_download_url;
     }
   } catch {
-    // Offline, rate-limited o sin release publicado: queda el fallback.
+    // Offline, rate-limited, or no published release: keep the fallback.
   } finally {
     clearTimeout(timeout);
   }
@@ -70,6 +73,9 @@ async function downloadUrl(platform) {
 // Inject brand token everywhere.
 document.querySelectorAll("[data-brand]").forEach((el) => {
   el.textContent = el.textContent.replace(/\[\[BRAND\]\]/g, BRAND);
+});
+document.querySelectorAll('meta[content*="[[BRAND]]"]').forEach((el) => {
+  el.setAttribute("content", (el.getAttribute("content") || "").replace(/\[\[BRAND\]\]/g, BRAND));
 });
 document.title = document.title.replace(/\[\[BRAND\]\]/g, BRAND);
 document.getElementById("year").textContent = new Date().getFullYear();
