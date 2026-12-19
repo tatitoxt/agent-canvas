@@ -328,7 +328,8 @@
   color: var(--cv-text-main);
   font-size: var(--cv-text-xxs);
 }
-.cv-project-log [data-kind="thought"] summary, .cv-project-log [data-kind="tool"] summary {
+.cv-project-log [data-kind="thought"] summary, .cv-project-log [data-kind="tool"] summary,
+.cv-project-log [data-kind="system"] summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -338,15 +339,18 @@
   color: var(--cv-ink-dim);
 }
 .cv-project-log [data-kind="thought"] summary,
-.cv-project-log [data-kind="tool"] summary {
+.cv-project-log [data-kind="tool"] summary,
+.cv-project-log [data-kind="system"] summary {
   list-style: none;
 }
 .cv-project-log [data-kind="thought"] summary::-webkit-details-marker,
-.cv-project-log [data-kind="tool"] summary::-webkit-details-marker {
+.cv-project-log [data-kind="tool"] summary::-webkit-details-marker,
+.cv-project-log [data-kind="system"] summary::-webkit-details-marker {
   display: none;
 }
 .cv-project-log [data-kind="thought"] summary:focus-visible,
-.cv-project-log [data-kind="tool"] summary:focus-visible {
+.cv-project-log [data-kind="tool"] summary:focus-visible,
+.cv-project-log [data-kind="system"] summary:focus-visible {
   outline: 1px solid color-mix(in srgb, var(--cv-ink) 45%, transparent);
   outline-offset: 2px;
   border-radius: 6px;
@@ -390,3 +394,28 @@
   overflow-wrap: anywhere;
 }
 .cv-project-log [data-kind="thought"] > div { margin-top: 6px; color: var(--cc-muted); }
+.cv-project-log div[data-kind="system"] { color: var(--cc-muted); font-size: var(--cv-text-xxs); }
+.cv-thread-system-meta {
+  flex: none;
+  color: var(--cc-muted);
+  font-size: 10px;
+}
+.cv-thread-system-detail {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+  padding-left: 15px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cv-thread-system-detail strong {
+  margin-top: 3px;
+  color: var(--cc-muted);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.cv-thread-system-detail strong:first-child { margin-top: 0; }
+.cv-thread-system-note { color: var(--cc-muted); font-size: var(--cv-text-xxs); }
+.cv-thread-system-raw { font-family: var(--cv-font-mono); font-size: 10px; }

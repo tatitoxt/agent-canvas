@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ThreadEvent } from "../daemon/client";
 import { useBoard, type LiveAgent } from "../store/board";
 import { getDaemonClient } from "../store/board-connect";
-import { durableThreadLines, projectDraftBlock, projectMessageError, projectThreadBlock, threadEntryKind, type DurableThreadLine } from "../store/projectThread";
+import { durableThreadLines, formatStructuredInstructions, parseCanvasInstructionPrompt, projectDraftBlock, projectMessageError, projectThreadBlock, threadEntryKind, visibleCanvasTaskText, type DurableThreadLine } from "../store/projectThread";
 import { Icon } from "./icons";
 import { useThreadDraft } from "../store/threadDraft";
 import "./ProjectThread.css";
@@ -35,7 +35,40 @@ function toolStatusLabel(status: string) {
   return status ? status.replaceAll("_", " ") : "updated";
 }
 
+function SystemInstructionRow({ text }: { text: string }) {
+  if (!text) return <div data-kind="system">Canvas sent initial instructions.</div>;
+  const bot = parseCanvasInstructionPrompt(text);
+  if (bot) {
+    return <details data-kind="system">
+      <summary>
+        <span className="cv-thread-summary-label"><span className="cv-thread-disclosure"><Icon name="ph-caret-right" size={10} /></span><span>Canvas prepared {bot.bot}</span></span>
+        <span className="cv-thread-system-meta">bot setup</span>
+      </summary>
+      <div className="cv-thread-system-detail">
+        <strong>Instructions</strong>
+        <div>{bot.instructions}</div>
+        {bot.memory && <><strong>Memory</strong><div>{bot.memory}</div></>}
+        <strong>Task</strong>
+        <div>{bot.task}</div>
+        {bot.attachmentCount > 0 && <div className="cv-thread-system-note">{bot.attachmentCount} attached file{bot.attachmentCount === 1 ? "" : "s"} included as reference data.</div>}
+      </div>
+    </details>;
+  }
+  const structured = formatStructuredInstructions(text);
+  if (structured) {
+    return <details data-kind="system">
+      <summary>
+        <span className="cv-thread-summary-label"><span className="cv-thread-disclosure"><Icon name="ph-caret-right" size={10} /></span><span>Canvas sent structured instructions</span></span>
+        <span className="cv-thread-system-meta">details</span>
+      </summary>
+      <div className="cv-thread-system-detail cv-thread-system-raw">{structured}</div>
+    </details>;
+  }
+  return <div data-kind="system">Canvas instructions: {text}</div>;
+}
+
 function DurableThreadRow({ line, provider }: { line: DurableThreadLine; provider?: string }) {
+  if (line.kind === "system") return <SystemInstructionRow text={line.text} />;
   if (line.kind === "thought") {
     return <details data-kind="thought">
       <summary>
@@ -119,6 +152,7 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
     if (el && (stickToBottom.current || latest?.role === "you")) el.scrollTop = el.scrollHeight;
   }, [latest, durableRows]);
   const error = block || projectMessageError(draft);
+  const initialInstructions = taskPrompt ? parseCanvasInstructionPrompt(taskPrompt) : null;
   return (
     <section className="cv-project-thread nodrag nopan nowheel nokey" aria-label={`Thread with ${agent.name}`}>
       <div className="cv-project-log" ref={scroll} role="log" aria-label="Recent messages" tabIndex={0}
@@ -126,7 +160,10 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
           const el = event.currentTarget;
           stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 12;
         }}>
-        {taskPrompt && <div data-role="you" data-kind="message">{taskPrompt}</div>}
+        {taskPrompt && <>
+          {initialInstructions && <SystemInstructionRow text={taskPrompt} />}
+          <div data-role="you" data-kind="message">{visibleCanvasTaskText(taskPrompt)}</div>
+        </>}
         {!lines.length && !durableRows.length && taskPrompt && <span className="cv-thread-empty">{block || "Waiting for output…"}</span>}
         {!lines.length && !durableRows.length && !taskPrompt && <div className="cv-thread-empty">
           {project ? <strong>What should {agent.name} work on in {project}?</strong>
