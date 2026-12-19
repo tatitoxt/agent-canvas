@@ -104,14 +104,30 @@ function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> 
 
   const [editing, setEditing] = useState<"new" | string | null>(null);
   const [editName, setEditName] = useState("");
+  // Enter is immediately followed by blur as the input unmounts; invalidate
+  // the edit session synchronously so only the first DOM value is submitted.
+  const editToken = useRef(0);
+  const closedEditToken = useRef(-1);
 
   const agentCount = (boardId: string) =>
     Object.values(agents).filter(
       (a) => (a.board_id ?? "main") === boardId && a.status !== "exited",
     ).length;
 
-  const submitEdit = () => {
-    const n = editName.trim();
+  const beginEdit = (key: "new" | string, name: string) => {
+    editToken.current += 1;
+    setEditing(key);
+    setEditName(name);
+  };
+  const closeEdit = (token: number) => {
+    closedEditToken.current = token;
+    setEditing(null);
+    setEditName("");
+  };
+  const submitEdit = (token: number, rawValue: string) => {
+    if (closedEditToken.current === token) return;
+    closedEditToken.current = token;
+    const n = rawValue.trim();
     if (n) {
       if (editing === "new") createBoard(n);
       else if (editing) renameBoard(editing, n);
@@ -120,31 +136,34 @@ function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> 
     setEditName("");
   };
 
-  const renameInput = (key: string) => (
-    <input
-      key={key}
-      autoFocus
-      value={editName}
-      onChange={(e) => setEditName(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") submitEdit();
-        if (e.key === "Escape") setEditing(null);
-      }}
-      onBlur={submitEdit}
-      placeholder="+"
-      style={{
-        width: 72,
-        height: 32,
-        borderRadius: 9,
-        border: "1px solid var(--cv-glass-edge)",
-        background: "var(--cv-glass-hi)",
-        color: "var(--cv-ink)",
-        fontSize: "var(--cv-text-xxs)",
-        textAlign: "center",
-        outline: "none",
-      }}
-    />
-  );
+  const renameInput = (key: string) => {
+    const token = editToken.current;
+    return (
+      <input
+        key={key}
+        autoFocus
+        value={editName}
+        onChange={(e) => setEditName(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") submitEdit(token, e.currentTarget.value);
+          if (e.key === "Escape") closeEdit(token);
+        }}
+        onBlur={(e) => submitEdit(token, e.currentTarget.value)}
+        placeholder="+"
+        style={{
+          width: 72,
+          height: 32,
+          borderRadius: 9,
+          border: "1px solid var(--cv-glass-edge)",
+          background: "var(--cv-glass-hi)",
+          color: "var(--cv-ink)",
+          fontSize: "var(--cv-text-xxs)",
+          textAlign: "center",
+          outline: "none",
+        }}
+      />
+    );
+  };
 
   return (
     <nav
@@ -186,13 +205,12 @@ function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> 
             <button
               data-board-tab={id}
               onClick={() => setActiveBoard(id)}
-              onDoubleClick={() => { setEditing(id); setEditName(n); }}
-              onContextMenu={(e) => { e.preventDefault(); setEditing(id); setEditName(n); }}
+              onDoubleClick={() => beginEdit(id, n)}
+              onContextMenu={(e) => { e.preventDefault(); beginEdit(id, n); }}
               onKeyDown={(e) => {
                 if (e.key === "F2") {
                   e.preventDefault();
-                  setEditing(id);
-                  setEditName(n);
+                  beginEdit(id, n);
                 } else if ((e.key === "Backspace" || e.key === "Delete") && id !== "main") {
                   e.preventDefault();
                   deleteBoard(id);
@@ -257,7 +275,7 @@ function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> 
         renameInput("new")
       ) : (
         <button
-          onClick={() => { setEditing("new"); setEditName(""); }}
+          onClick={() => beginEdit("new", "")}
           title="New board"
           style={{ ...btn(false), fontSize: "var(--cv-text-lg)", flex: "none" }}
         >
