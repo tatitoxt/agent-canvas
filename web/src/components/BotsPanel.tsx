@@ -67,10 +67,12 @@ function Profiles({board}: {board:string}) {
   const providerAccounts = draft ? Object.values(accounts).filter(a=>a.cli===draft.cli) : [];
   const models = draft ? modelsFor(draft.cli) : [];
   const modelValid = !draft?.model || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(draft.model);
-  const setupCount = Number(models.length > 0) + Number(providerAccounts.length > 0);
+  const accountMissing = !!draft?.account_id && !providerAccounts.some(a=>a.account_id===draft.account_id);
+  const setupCount = Number(models.length > 0) + Number(providerAccounts.length > 0 || accountMissing);
   const invalid=draft && (bytes(draft.name)>80 ? "Shorten the name to 80 bytes." :
     bytes(draft.instructions)+bytes(draft.memory)>2400 ? "Instructions and memory can use up to 2,400 bytes together." :
-    !modelValid ? "Use one model ID with letters, numbers, dots, underscores or hyphens." : "");
+    !modelValid ? "Use one model ID with letters, numbers, dots, underscores or hyphens." :
+    accountMissing ? "Choose an available sign-in." : "");
   return <section className="bot-profiles nodrag nokey nopan nowheel">
     {error && <p role="alert">{error}</p>}
     {draft ? <form onSubmit={e=>{e.preventDefault();if(!busy && !invalid && draft.name.trim() && draft.instructions.trim()) void load({...draft,name:draft.name.trim()})}}
@@ -135,7 +137,7 @@ function Profiles({board}: {board:string}) {
           title="Choose a suggestion or enter a model ID available on the selected account"
           value={draft.model ?? ""} onChange={e=>edit({...draft,model:e.target.value||undefined})}/>
           <datalist id="bot-model-choices">{models.map(m=><option key={m} value={m}/>)}</datalist></label>}
-        {providerAccounts.length > 0 && <label>Sign-in<span className="bot-choice"><select aria-label="Bot sign-in" value={draft.account_id ?? ""} onChange={e=>edit({...draft,account_id:e.target.value||undefined})}>
+        {(providerAccounts.length > 0 || accountMissing) && <label>Sign-in<span className="bot-choice"><select aria-label="Bot sign-in" value={draft.account_id ?? ""} onChange={e=>edit({...draft,account_id:e.target.value||undefined})}>
           <option value="">Machine default</option>
           {draft.account_id && !providerAccounts.some(a=>a.account_id===draft.account_id) && <option value={draft.account_id}>Missing account — choose another sign-in</option>}
           {providerAccounts.map(a=><option key={a.account_id} value={a.account_id}>@{a.label}</option>)}
