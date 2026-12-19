@@ -71,6 +71,14 @@ it("derives compact unique task run names from the first prompt", () => {
   expect(botTaskRunName("---")).toBe("Task run");
 });
 
+it("uses the bot profile account and model when composing bot tasks", () => {
+  const bot = {id:"bot-model",name:"Scout",cli:"codex",workspace:"",instructions:"Review",memory:"",account_id:"acct-1",model:"gpt-6.2-astra"};
+  const task = {...blankTask,bot,text:"Check"};
+  expect(taskCommand(task)).toBe("codex --model gpt-6.2-astra");
+  expect(task.account_id).toBeUndefined();
+  expect(taskError(task, [])).toBe("");
+});
+
 it("keeps bot tasks supervised and sends context only with that bot", () => {
   const bot = {id:"id",name:"Scout",instructions:"Review",memory:"private context",cli:"codex",workspace:""};
   const task = {...blankTask, bot, text:"Check"};

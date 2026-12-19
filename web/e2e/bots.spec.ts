@@ -1,6 +1,7 @@
 import { expect, test } from "./fixtures.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import WebSocket from "ws";
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
 
 async function boot(page: import("@playwright/test").Page) {
@@ -110,6 +111,73 @@ exec cat
     await expect(draft).toBeEnabled();
     await panel.screenshot({path:info.outputPath("runs.png")});
   } finally {writeFileSync(bin,old)}
+});
+
+test("bot profile launches its frozen model and named account",async({page},info)=>{
+  let savedBot:any;
+  page.on("websocket",ws=>ws.on("framesent",({payload})=>{
+    if(typeof payload!=="string") return;
+    try {
+      const msg=JSON.parse(payload);
+      if(msg.cmd==="bots" && msg.action?.kind==="save") savedBot=msg.action.bot;
+    } catch { /* PTY and non-JSON frames share the socket. */ }
+  }));
+  const {port,token}=stack();
+  const socket=new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+  const events:Record<string,any>[]=[];
+  socket.on("message",raw=>{try{events.push(JSON.parse(raw.toString()))}catch{/* PTY frames */}});
+  await new Promise<void>((resolveOpen,reject)=>{
+    socket.once("open",resolveOpen);
+    socket.once("error",reject);
+  });
+  socket.send(JSON.stringify({cmd:"create_account",cli:"codex",label:"work"}));
+  await expect.poll(()=>events.find(m=>m.type==="account_created"&&m.label==="work"),{timeout:8000}).toBeTruthy();
+  socket.close();
+
+  const bin=resolve(stack().home,"bin","codex");
+  const old=readFileSync(bin);
+  try {
+    writeFileSync(bin,`#!/bin/sh
+printf 'fake Codex invocation: %s\n' "$*"
+printf 'codex home: %s\n' "$CODEX_HOME"
+IFS= read -r line
+printf 'bot account model ready\n'
+exec cat
+`);
+    await boot(page);
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+    const panel=page.locator('[data-panel="bots"]');
+    await panel.getByText("New bot").click();
+    await panel.getByLabel("Name",{exact:true}).fill("Accounted");
+    await panel.getByLabel("Instructions").fill("Review with the frozen account and model.");
+    await panel.getByLabel("Bot model").fill("gpt-6.2-astra");
+    await panel.getByLabel("Bot sign-in").selectOption({label:"@work"});
+    await panel.getByText("Save bot").click();
+    expect(savedBot?.model).toBe("gpt-6.2-astra");
+    expect(savedBot?.account_id).toMatch(/^acct-/);
+    await expect(panel.locator("article").first()).toContainText("codex · gpt-6.2-astra · Board repository · @work");
+    await panel.screenshot({path:info.outputPath("account-model-profile.png")});
+
+    await panel.getByLabel("Draft task with Accounted").click();
+    const task=page.locator('[data-panel="task"]').last();
+    await expect(task.getByLabel("Task model")).toBeDisabled();
+    await expect(task.getByLabel("Task model")).toHaveValue("gpt-6.2-astra");
+    await task.getByLabel("Task description").fill("Check the diff");
+    await task.getByRole("button",{name:"Start",exact:true}).click();
+    const card=page.locator(".react-flow__node-agent").first();
+    await expect(card).toContainText("@work",{timeout:10000});
+    await card.locator("[data-testid='agent-card-header']").click();
+    await card.getByRole("button",{name:"Open terminal"}).click();
+    const terminal=page.locator(".terminal-drawer .xterm-rows").first();
+    await expect(terminal).toContainText("fake Codex invocation: --model gpt-6.2-astra",{timeout:10000});
+    await expect(terminal).toContainText("codex home:");
+    await expect(terminal).toContainText(".canvas/accounts/acct-");
+    await expect(terminal).toContainText("bot account model ready");
+  } finally {
+    writeFileSync(bin,old);
+    try{socket.close()}catch{/* already closed */}
+  }
 });
 
 test("finished bot runs stay visible as ended instead of success",async({page},info)=>{
