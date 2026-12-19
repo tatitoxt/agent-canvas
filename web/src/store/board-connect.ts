@@ -1237,6 +1237,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 ? msg.features.includes("process_suspend")
                 : !/^win/i.test(navigator.platform),
               cliIdentities: msg.cli_identities ?? {},
+              cliAvailability: msg.cli_availability ?? null,
               automations,
               loops,
               boards: { main: "Main", ...boards },

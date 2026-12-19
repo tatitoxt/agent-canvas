@@ -697,6 +697,10 @@ pub fn snapshot_message(
         repo_url,
         git_availability: crate::git::availability(),
         cli_identities: crate::detect::detect_cli_identities(crate::chain::KNOWN_CLIS),
+        cli_availability: crate::chain::KNOWN_CLIS
+            .iter()
+            .map(|cli| (cli.to_string(), crate::paths::binary_on_path(cli)))
+            .collect(),
     })
 }
 
@@ -3036,6 +3040,29 @@ mod tests {
             worktree_repo_root(Path::new("/repo/.canvas-worktrees/agent")),
             Some(std::path::PathBuf::from("/repo"))
         );
+    }
+
+    #[test]
+    fn snapshot_reports_known_cli_availability_separately_from_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let snapshot = snapshot_message(
+            &store,
+            &AgentManager::new(),
+            root.path(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let json = serde_json::to_value(snapshot).unwrap();
+        let availability = json["cli_availability"].as_object().unwrap();
+        for cli in crate::chain::KNOWN_CLIS {
+            assert!(
+                availability.contains_key(*cli),
+                "missing availability for {cli}"
+            );
+            assert!(availability[*cli].is_boolean());
+        }
     }
 
     #[test]

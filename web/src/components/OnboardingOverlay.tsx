@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useBoard } from "../store/board";
+import { FALLBACK_CLIS, cliProviderLabel } from "../lib/cliProviders";
 import { Icon } from "./icons";
 import { PRODUCT_NAME } from "../brand";
 
@@ -20,20 +21,58 @@ const steps = [
     body: "drag from a card's right handle onto empty canvas to hand part of the work to a child agent.",
   },
   {
+    icon: "worktree",
+    title: "keep repo work reviewable",
+    body: "agents work in isolated worktrees of this repository, so their changes stay separate until you review them.",
+  },
+  {
     icon: "panels",
     title: "pin panels and vault notes",
     body: "keep files, notes, artifacts and tools beside the agents that need them.",
   },
 ] as const;
 
-/** One-time first-run orientation. Deliberately compact: four facts, one
+/** One-time first-run orientation. Deliberately compact: concrete facts, one
  * primary action, and no tour state machine. Dismissal is durable across
  * boards and browser sessions. */
 export function OnboardingOverlay() {
   const dismissed = useBoard((s) => s.onboardingWelcomeDismissed);
   const dismiss = useBoard((s) => s.dismissOnboardingWelcome);
+  const cliAvailability = useBoard((s) => s.cliAvailability);
+  const cliIdentities = useBoard((s) => s.cliIdentities);
+  const gitAvailability = useBoard((s) => s.gitAvailability);
+  const requestSettingsSection = useBoard((s) => s.requestSettingsSection);
+  const openPanelNode = useBoard((s) => s.openPanelNode);
   const startRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
+
+  const cliRows = useMemo(() => {
+    const rows = FALLBACK_CLIS.map((cli) => {
+      const installed = cliAvailability?.[cli] === true;
+      const account = cliIdentities[cli]?.account ?? null;
+      return {
+        cli,
+        installed,
+        account,
+        status: cliAvailability == null
+          ? "detection unavailable"
+          : !installed
+            ? "not on PATH"
+            : account
+              ? "account detected"
+              : "sign-in unknown",
+      };
+    });
+    return rows
+      .sort((a, b) => Number(b.installed) - Number(a.installed) || FALLBACK_CLIS.indexOf(a.cli) - FALLBACK_CLIS.indexOf(b.cli))
+      .slice(0, 4);
+  }, [cliAvailability, cliIdentities]);
+  const installedCount = cliAvailability == null ? null : FALLBACK_CLIS.filter((cli) => cliAvailability[cli] === true).length;
+  const openCliSettings = () => {
+    requestSettingsSection("agents");
+    openPanelNode("settings");
+    dismiss();
+  };
 
   useEffect(() => {
     if (dismissed) return;
@@ -100,6 +139,8 @@ export function OnboardingOverlay() {
         style={{
           width: "min(430px, calc(100vw - 48px))",
           boxSizing: "border-box",
+          maxHeight: "calc(100vh - 48px)",
+          overflowY: "auto",
           padding: 22,
           borderRadius: 24,
           color: "var(--cv-ink)",
@@ -189,6 +230,72 @@ export function OnboardingOverlay() {
               </div>
             </div>
           ))}
+        </div>
+
+        <div
+          data-testid="onboarding-cli-readiness"
+          style={{
+            marginTop: 12,
+            padding: "10px 11px",
+            borderRadius: 16,
+            background: "var(--cv-ink-fill-subtle)",
+            border: "1px solid var(--cv-hairline)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: "var(--cv-text-xs)", fontWeight: 650 }}>local cli readiness</div>
+              <div style={{ marginTop: 2, color: "var(--cv-ink-dim)", fontSize: "var(--cv-text-xxs)", lineHeight: 1.35 }}>
+                {installedCount == null
+                  ? `daemon did not report CLI availability · git ${gitAvailability === "available" ? "available" : "not ready"}`
+                  : installedCount === 0
+                    ? "no supported agent CLI detected on PATH"
+                    : `${installedCount} supported CLI${installedCount === 1 ? "" : "s"} detected · git ${gitAvailability === "available" ? "available" : "not ready"}`}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="onboarding-cli-settings"
+              onClick={openCliSettings}
+              className="glass-pill"
+              style={{
+                flex: "0 0 auto",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                border: "1px solid var(--cv-hairline)",
+                color: "var(--cv-ink)",
+                cursor: "pointer",
+                fontFamily: "inherit",
+                fontSize: "var(--cv-text-xxs)",
+                fontWeight: 650,
+                padding: "6px 10px",
+              }}
+            >
+              <Icon name="settings" size={12} color="currentColor" />
+              cli setup
+            </button>
+          </div>
+          <div style={{ display: "grid", gap: 5 }}>
+            {cliRows.map((row) => (
+              <div key={row.cli} style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, fontSize: "var(--cv-text-xxs)" }}>
+                <span style={{ color: "var(--cv-ink)", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {cliProviderLabel(row.cli).replace(/^\S+\s/, "")}
+                </span>
+                {row.account && (
+                  <span style={{ color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
+                    {row.account}
+                  </span>
+                )}
+                <span style={{ marginLeft: "auto", flex: "0 0 auto", color: row.installed ? "var(--cv-ink-dim)" : "var(--cv-ink-faint)" }}>
+                  {row.status}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div style={{ marginTop: 8, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", lineHeight: 1.35 }}>
+            install and sign-in stay in each provider's own CLI; {PRODUCT_NAME} only reports what it can detect.
+          </div>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 18 }}>

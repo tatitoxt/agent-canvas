@@ -1,3 +1,5 @@
+export const FALLBACK_CLIS = ["claude", "codex", "gemini", "aider", "goose", "amp", "opencode", "cursor-agent"] as const;
+
 export const CLI_PROVIDERS = [
   { cmd: "claude", label: "◆ Claude Code" },
   { cmd: "codex", label: "◈ Codex" },
