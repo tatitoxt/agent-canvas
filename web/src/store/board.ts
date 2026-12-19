@@ -1900,6 +1900,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       const sourceName = get().agents[agentId]?.name ?? "agent";
       get().notify(`forked ${sourceName}'s output`);
+      get().requestFocus(result.forked_agent_id);
       return result.forked_agent_id;
     } catch (error) {
       clear();
@@ -1927,6 +1928,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().notify(result.fork_mode === "provider_exact"
         ? `forked ${sourceName}'s conversation with exact provider history`
         : `forked ${sourceName}'s conversation with a context seed`);
+      get().requestFocus(result.forked_agent_id);
       return result.forked_agent_id;
     } catch (error) {
       clear();

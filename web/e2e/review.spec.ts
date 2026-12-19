@@ -282,6 +282,8 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     const forkBox = await page.locator(`.react-flow__node[data-id='${forked.agent_id}']`).boundingBox();
     expect(sourceBox).toBeTruthy();
     expect(forkBox).toBeTruthy();
+    const viewport = page.viewportSize() ?? { width: 1280, height: 720 };
+    expect(forkBox!.x < viewport.width && forkBox!.x + forkBox!.width > 0 && forkBox!.y < viewport.height && forkBox!.y + forkBox!.height > 0).toBe(true);
     const overlapX = Math.max(0, Math.min(sourceBox!.x + sourceBox!.width, forkBox!.x + forkBox!.width) - Math.max(sourceBox!.x, forkBox!.x));
     const overlapY = Math.max(0, Math.min(sourceBox!.y + sourceBox!.height, forkBox!.y + forkBox!.height) - Math.max(sourceBox!.y, forkBox!.y));
     expect(overlapX * overlapY).toBe(0);
