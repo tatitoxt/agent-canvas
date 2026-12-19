@@ -62,9 +62,10 @@ exec cat
     await expect(task.getByRole("log")).toContainText("Received the review context",{timeout:15000});
     const threadLog=task.getByRole("log");
     await expect(threadLog).toContainText("Canvas prepared Scout");
+    await expect(threadLog.locator("summary").filter({hasText:"Canvas prepared Scout"})).toHaveCount(1);
     await expect(threadLog).not.toContainText('"bot":"Scout"');
     await expect(threadLog.locator("[data-role='you']").getByText("Review checkout",{exact:true})).toBeVisible();
-    await threadLog.getByText("Canvas prepared Scout").click();
+    await threadLog.locator("summary").filter({hasText:"Canvas prepared Scout"}).click();
     await expect(threadLog).toContainText("Check accessibility and report keyboard navigation issues.");
     await expect(threadLog).toContainText("Safari first");
     expect(atomicLaunchFrames).toBe(1);
@@ -72,6 +73,7 @@ exec cat
     await task.screenshot({path:info.outputPath("task.png")});
     await page.reload();
     await expect(task.getByRole("log")).toContainText("Canvas prepared Scout");
+    await expect(task.getByRole("log").locator("summary").filter({hasText:"Canvas prepared Scout"})).toHaveCount(1);
     await expect(task.getByRole("log")).not.toContainText('"bot":"Scout"');
     await open();
     await expect(panel.getByText("Recent runs")).toBeVisible();
