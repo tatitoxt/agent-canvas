@@ -422,6 +422,18 @@ export type ForkConversationResult = ForkOutputResult & {
   fork_mode?: "provider_exact" | "context_seed" | string | null;
 };
 
+export type WebPreviewCaptureResult = {
+  request_id?: string | null;
+  url: string;
+  success: boolean;
+  artifact_id?: string | null;
+  path?: string | null;
+  width?: number | null;
+  height?: number | null;
+  byte_len?: number | null;
+  error?: string | null;
+};
+
 export type ServerMsg =
   | { type: "spawn_failed"; name: string; message: string }
   | { type: "bots"; request_id: string; data: BotData | null; error: string | null }
@@ -492,6 +504,7 @@ export type ServerMsg =
   | ({ type: "git_ship_result" } & GitShipResult)
   | ({ type: "fork_output_result" } & ForkOutputResult)
   | ({ type: "fork_conversation_result" } & ForkConversationResult)
+  | ({ type: "web_preview_capture_result" } & WebPreviewCaptureResult)
   | { type: "studio_doc_md"; text: string }
   | { type: "vault_listing"; dir: string; entries: string[] }
   | { type: "vault_list_result"; dir: string; request_id: string; entries: string[] | null; error: string | null }
@@ -650,6 +663,7 @@ export class CanvasClient {
   private pendingGitShips = new Map<string, { resolve: (result: GitShipResult) => void; reject: (error: Error) => void; timeout: number }>();
   private pendingForkOutputs = new Map<string, { resolve: (result: ForkOutputResult) => void; reject: (error: Error) => void; timeout: number }>();
   private pendingForkConversations = new Map<string, { resolve: (result: ForkConversationResult) => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingWebPreviewCaptures = new Map<string, { resolve: (result: WebPreviewCaptureResult) => void; reject: (error: Error) => void; timeout: number }>();
   private supportsVaultAssetAck = false;
   private supportsVaultWriteAck = false;
   private supportsVaultMutationAck = false;
@@ -672,6 +686,7 @@ export class CanvasClient {
   private supportsPlanTaskLaunch = false;
   private supportsBotAtomicLaunch = false;
   private supportsAllBoardBotRuns = false;
+  private supportsWebPreviewCapture = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultContentDigests = new Map<string, string>();
   private vaultPeeksInFlight = new Map<string, number>();
@@ -797,6 +812,7 @@ export class CanvasClient {
           this.supportsSlackGrantDelete = msg.features?.includes("connectors_slack_grant_delete") ?? false;
           this.supportsBotAtomicLaunch = msg.features?.includes("bot_atomic_launch") ?? false;
           this.supportsAllBoardBotRuns = msg.features?.includes("bot_runs_all_boards") ?? false;
+          this.supportsWebPreviewCapture = msg.features?.includes("web_preview_capture") ?? false;
         }
         if (msg.type === "vault_peeked" && msg.sha256) {
           this.rememberVaultContentDigest(msg.dir ?? "", msg.path, msg.sha256);
@@ -871,6 +887,14 @@ export class CanvasClient {
             this.pendingForkConversations.delete(msg.request_id);
             pending.resolve(msg);
           }
+        } else if (msg.type === "web_preview_capture_result" && msg.request_id) {
+          const pending = this.pendingWebPreviewCaptures.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingWebPreviewCaptures.delete(msg.request_id);
+            if (msg.success) pending.resolve(msg);
+            else pending.reject(new Error(msg.error || "Controlled browser capture failed."));
+          }
         } else if (msg.type === "memory" && !this.supportsMemoryWriteAck) {
           for (const [requestId, pending] of this.pendingMemoryWrites) {
             if (pending.nodeId === msg.node_id && pending.text === msg.text) {
@@ -940,6 +964,11 @@ export class CanvasClient {
         clearTimeout(pending.timeout);
         pending.reject(new Error("Connection closed before conversation fork finished; check the worktree before retrying."));
         this.pendingForkConversations.delete(id);
+      }
+      for (const [id, pending] of this.pendingWebPreviewCaptures) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before the controlled browser capture finished; check Artifacts before retrying."));
+        this.pendingWebPreviewCaptures.delete(id);
       }
       for (const [id, pending] of this.connectorListRequests) {
         clearTimeout(pending.timeout);
@@ -1792,6 +1821,28 @@ export class CanvasClient {
         clearTimeout(timeout);
         this.pendingForkConversations.delete(requestId);
         reject(new Error("Canvas is offline; conversation fork was not sent."));
+      }
+    });
+  }
+
+  get webPreviewCaptureSupported(): boolean {
+    return this.supportsWebPreviewCapture;
+  }
+
+  captureWebPreview(boardId: string | undefined, url: string, width: number, height: number): Promise<WebPreviewCaptureResult> {
+    if (!this.supportsWebPreviewCapture) return Promise.reject(new Error("This Canvas daemon does not support controlled browser capture yet; restart it before capturing."));
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; controlled browser capture was not sent."));
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `web-capture-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingWebPreviewCaptures.delete(requestId);
+        reject(new Error("Timed out waiting for controlled browser capture; check Artifacts before retrying."));
+      }, 12_000);
+      this.pendingWebPreviewCaptures.set(requestId, { resolve, reject, timeout });
+      if (!this.send({ cmd: "web_preview_capture", board_id: boardId, url, width, height, request_id: requestId }, false)) {
+        clearTimeout(timeout);
+        this.pendingWebPreviewCaptures.delete(requestId);
+        reject(new Error("Canvas is offline; controlled browser capture was not sent."));
       }
     });
   }

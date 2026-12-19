@@ -16,6 +16,22 @@ describe("previewDeliveryInclusions", () => {
     ]);
   });
 
+
+  it("keeps controlled-browser screenshots separate and honest as fresh navigation", () => {
+    const screenshot = {
+      artifact_id: "art-shot123",
+      path: "/tmp/web-preview-capture.png",
+      viewport: { width: 500, height: 300 },
+      byte_len: 2048,
+    };
+    const rows = previewDeliveryInclusions("http://localhost:3000/", undefined, undefined, screenshot);
+    expect(rows[3]).toBe("screenshot: fresh controlled-browser navigation · 500×300 · 2 KiB · art-shot123");
+    const prompt = buildPreviewPrompt("http://localhost:3000/", undefined, undefined, screenshot);
+    expect(prompt).toContain("freshly navigating this URL in an isolated controlled browser");
+    expect(prompt).toContain("not the live iframe state");
+    expect(JSON.parse(prompt.split("Payload: ")[1]).screenshot).toEqual(screenshot);
+  });
+
   it("states cross-origin element captures as coordinate-only", () => {
     const rows = previewDeliveryInclusions("http://localhost:3000/", undefined, {
       point: { x: 0.5, y: 0.5 }, viewport: { width: 500, height: 400 }, comment: "", domAccess: "cross-origin-blocked",

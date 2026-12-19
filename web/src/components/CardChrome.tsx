@@ -9,6 +9,7 @@ export type CardChromeIcon =
   | "copy"
   | "annotate"
   | "grab"
+  | "shot"
   | "thread"
   | "open"
   | "collapse"
@@ -23,6 +24,7 @@ const CHROME_ICONS: Record<CardChromeIcon, string> = {
   copy: "ph-copy",
   annotate: "ph-note-pencil",
   grab: "center-agent",
+  shot: "shot",
   thread: "thread",
   open: "ph-open-external",
   collapse: "ph-min",

@@ -3,6 +3,7 @@ import { lazy, Suspense, useMemo, useEffect, useRef, useState, useSyncExternalSt
 import { searchLibrary } from "../lib/artifactSearch";
 import { panelRoot, iconBtn } from "./panelChrome";
 import { useBoard } from "../store/board";
+import { getDaemonClient } from "../store/board-connect";
 import { useNodeId, useReactFlow } from "@xyflow/react";
 import { cleanPinSpot } from "./PinBtn";
 import { downloadPdf } from "../lib/pdf";
@@ -28,6 +29,7 @@ const KINDS: Record<string, { mark: string; color: string }> = {
   log: { mark: "▦", color: "#86817a" },
   image: { mark: "▩", color: "#7ba389" },
   screenshot: { mark: "▩", color: "#7ba389" },
+  "web-preview-capture": { mark: "▩", color: "#7ba389" },
   note: { mark: "✎", color: "var(--cv-accent)" },
   pdf: { mark: "⎙", color: "#c96b6b" },
 };
@@ -78,6 +80,58 @@ const SUGGESTIONS: { icon: string; color: string; label: string; dex: string }[]
   { icon: "code", color: "#7ba389", label: "Build me a budget calculator", dex: "spawn codex to build me a budget calculator" },
   { icon: "notes", color: "var(--cv-accent)", label: "Write a new document", dex: "pdf Project overview" },
 ];
+
+function ArtifactImagePreview({ artifactId, title }: { artifactId: string; title: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let objectUrl: string | null = null;
+    let cancelled = false;
+    const client = getDaemonClient();
+    if (!client) {
+      setError("Canvas is offline; image evidence is unavailable.");
+      return;
+    }
+    void client.artifactAsset(artifactId).then((loaded) => {
+      if (cancelled) {
+        URL.revokeObjectURL(loaded);
+        return;
+      }
+      objectUrl = loaded;
+      setUrl(loaded);
+    }).catch((cause) => {
+      if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [artifactId]);
+
+  if (error) {
+    return <div style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", marginBottom: 8 }}>{error}</div>;
+  }
+  if (!url) {
+    return <div style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", marginBottom: 8 }}>Loading image evidence…</div>;
+  }
+  return (
+    <img
+      data-testid="artifact-image-preview"
+      src={url}
+      alt={title}
+      style={{
+        display: "block",
+        maxWidth: "100%",
+        maxHeight: 220,
+        objectFit: "contain",
+        borderRadius: 10,
+        border: "1px solid var(--cv-glass-edge)",
+        background: "var(--cv-surface-1)",
+        marginBottom: 8,
+      }}
+    />
+  );
+}
 
 export function ArtifactsPanel() {
   const notes = useBoard(s => s.notes);
@@ -544,8 +598,10 @@ export function ArtifactsPanel() {
     return (
             <div
               key={a.artifact_id}
-              style={{ margin: "0 4px 6px", padding: "9px 12px", borderRadius: 14, background: "var(--cv-glass-hi)", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}
+              data-artifact-row={a.artifact_id}
+              style={{ margin: "0 4px 6px", padding: "9px 12px", borderRadius: 14, background: "var(--cv-glass-hi)", display: "flex", flexDirection: "column", gap: 6 }}
             >
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 10, width: "100%", minWidth: 0 }}>
               <span
                 style={{
                   flex: "none",
@@ -582,7 +638,7 @@ export function ArtifactsPanel() {
                   {a.title}
                 </div>
                 <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>
-                  <span style={{ color: meta.color }}>{a.kind}</span>
+                  <span style={{ color: meta.color }}>{a.kind === "web-preview-capture" ? "screenshot" : a.kind}</span>
                   {a.agent_name && ` · ${a.agent_name}`}
                   {a.created_at && ` · ${a.created_at.slice(5, 16)}`}
                   {a.text && (
@@ -590,6 +646,8 @@ export function ArtifactsPanel() {
                   )}
                 </div>
               </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap", marginLeft: 32 }}>
               <button
                 title="Add to Board — pin as a card on the canvas"
                 style={{
@@ -615,7 +673,6 @@ export function ArtifactsPanel() {
                 }}
               >
                 <Icon name="pin" size={11} />
-                board
               </button>
               <button
                 title={vaultDir ? "save to your Obsidian vault (Canvas/Artifacts/<title>.md)" : "open a vault first — Library → Obsidian"}
@@ -666,6 +723,7 @@ export function ArtifactsPanel() {
               >
                 ×
               </button>
+              </div>
               {expanded === a.artifact_id && a.text && (
                 <div
                   data-artifact-preview
@@ -674,12 +732,15 @@ export function ArtifactsPanel() {
                     flexBasis: "100%",
                     maxHeight: 260,
                     overflowY: "auto",
-                    marginTop: 8,
+                    marginTop: 2,
                     padding: "8px 10px",
                     borderTop: "1px solid var(--cv-glass-edge)",
                     fontSize: "var(--cv-text-xs)",
                   }}
                 >
+                  {a.has_blob && a.mime?.startsWith("image/") && (
+                    <ArtifactImagePreview artifactId={a.artifact_id} title={a.title} />
+                  )}
                   <DocumentReview kind="artifact" source={a.title} text={a.text} />
                   <Suspense fallback={<div style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading preview…</div>}>
                     <ReadingView

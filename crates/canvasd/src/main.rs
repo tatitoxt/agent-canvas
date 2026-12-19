@@ -1958,7 +1958,11 @@ async fn handle_socket(
 
     // Fan-out task: broadcast events → socket (JSON for control, binary for PTY).
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(256);
-    let direct_control = handlers::agents::DirectControlTx::new(out_tx.clone());
+    // Correlated RPC replies are small but safety-relevant. Keep them off the
+    // PTY/broadcast queue so a terminal output burst cannot crowd out a spawn
+    // failure or controlled-capture error before the operator ever sees it.
+    let (direct_tx, mut direct_rx) = mpsc::channel::<Message>(256);
+    let direct_control = handlers::agents::DirectControlTx::new(direct_tx);
     let writer_state = state.clone();
     let writer_principal = principal.clone();
     tokio::spawn(async move {
@@ -2119,6 +2123,15 @@ async fn handle_socket(
 
     loop {
         tokio::select! {
+            biased;
+            direct = direct_rx.recv() => match direct {
+                Some(msg) => {
+                    if socket.send(msg).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
+            },
             _ = liveness.tick() => {
                 if awaiting_pong {
                     close_rate_limited_socket(&mut socket, "client stopped responding").await;
@@ -2186,7 +2199,7 @@ async fn handle_socket(
                     // happen to choose the same request ID.
                     let direct = std::cell::RefCell::new(Vec::new());
                     handle_client_msg_scoped(&text, &state, &|msg| {
-                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::PlanTasks{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}|ServerMsg::ThreadEvents{..}|ServerMsg::ThreadCleared{..}|ServerMsg::DelegationRejected{..}|ServerMsg::DelegationAlreadyAccepted{..}|ServerMsg::DelegationDispatchUncertain{..}) {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::PlanTasks{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}|ServerMsg::ThreadEvents{..}|ServerMsg::ThreadCleared{..}|ServerMsg::DelegationRejected{..}|ServerMsg::DelegationAlreadyAccepted{..}|ServerMsg::DelegationDispatchUncertain{..}|ServerMsg::WebPreviewCaptureResult{..}) {
                             if let Ok(json)=serde_json::to_string(&msg) {
                                 direct.borrow_mut().push(Message::Text(json.into()));
                             }
@@ -3342,6 +3355,22 @@ fn handle_client_msg_scoped(
             title,
             path,
             text,
+        ),
+        ClientMsg::WebPreviewCapture {
+            board_id,
+            url,
+            width,
+            height,
+            request_id,
+        } => handlers::preview::handle_web_preview_capture(
+            state,
+            send_control,
+            direct_control.clone(),
+            board_id,
+            url,
+            width,
+            height,
+            request_id,
         ),
         ClientMsg::ArtifactDelete { artifact_id } => {
             handlers::knowledge::handle_artifact_delete(state, send_control, artifact_id)

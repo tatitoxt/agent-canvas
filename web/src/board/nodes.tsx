@@ -14,7 +14,8 @@ import { isChatAgentCommand } from "../agentChoices";
 import { PreviewRegion } from "../components/PreviewRegion";
 import { PreviewGrab } from "../components/PreviewGrab";
 import { DeliveryConfirmDialog } from "../components/DeliveryConfirmDialog";
-import { buildPreviewPrompt, inspectPreviewElement, previewDeliveryInclusions, type PreviewAnnotation, type PreviewElementSelection } from "../lib/preview";
+import { buildPreviewPrompt, inspectPreviewElement, previewDeliveryInclusions, type PreviewAnnotation, type PreviewElementSelection, type PreviewScreenshotCapture } from "../lib/preview";
+import { getDaemonClient } from "../store/board-connect";
 import { deliveryBytes, excerptDeliveryPayload, notifyDeliveryReceipt } from "../lib/delivery";
 import type {
   AgentNodeData,
@@ -1552,6 +1553,8 @@ export const WebNode = memo(function WebNode({
   const [drawing, setDrawing] = useState(false);
   const [grabbing, setGrabbing] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [controlledScreenshot, setControlledScreenshot] = useState<PreviewScreenshotCapture | null>(null);
+  const [capturingScreenshot, setCapturingScreenshot] = useState(false);
   const [deliveryTarget, setDeliveryTarget] = useState<{ id: string; name: string; command?: string; status: string } | null>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -1573,8 +1576,41 @@ export const WebNode = memo(function WebNode({
   const availableAgents = useMemo(() => Object.values(agents)
     .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done" && isChatAgentCommand(agent.command))
     .sort((a, b) => a.name.localeCompare(b.name)), [agents, activeBoard]);
-  const deliveryPrompt = deliveryTarget ? buildPreviewPrompt(data.url, annotation ?? undefined, grab ?? undefined) : "";
-  const deliveryIncluded = deliveryTarget ? previewDeliveryInclusions(data.url, annotation ?? undefined, grab ?? undefined) : [];
+  const captureControlledScreenshot = async () => {
+    if (capturingScreenshot) return;
+    const client = getDaemonClient();
+    const frame = iframeRef.current;
+    if (!client) {
+      notify("Canvas is offline; controlled browser capture was not sent.");
+      return;
+    }
+    if (!frame || frame.clientWidth < 320 || frame.clientHeight < 240) {
+      notify("Resize the preview before capturing; the controlled browser viewport is too small.");
+      return;
+    }
+    setCapturingScreenshot(true);
+    try {
+      const width = Math.round(frame.clientWidth);
+      const height = Math.round(frame.clientHeight);
+      const result = await client.captureWebPreview(activeBoard ?? undefined, data.url, width, height);
+      if (!result.artifact_id || !result.path || !result.width || !result.height || !result.byte_len) {
+        throw new Error("the daemon returned an incomplete capture result");
+      }
+      setControlledScreenshot({
+        artifact_id: result.artifact_id,
+        path: result.path,
+        viewport: { width: result.width, height: result.height },
+        byte_len: result.byte_len,
+      });
+      notify(`Captured this authorized preview in a controlled browser (${result.artifact_id}).`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCapturingScreenshot(false);
+    }
+  };
+  const deliveryPrompt = deliveryTarget ? buildPreviewPrompt(data.url, annotation ?? undefined, grab ?? undefined, controlledScreenshot ?? undefined) : "";
+  const deliveryIncluded = deliveryTarget ? previewDeliveryInclusions(data.url, annotation ?? undefined, grab ?? undefined, controlledScreenshot ?? undefined) : [];
   return (
     <div
       className="glass-panel"
@@ -1627,6 +1663,12 @@ export const WebNode = memo(function WebNode({
             icon="grab"
             title={grabbing ? "cancel grab element" : grab ? "replace grabbed element" : "grab element"}
             onClick={() => { setPickerOpen(false); setDrawing(false); setGrabbing(!grabbing); }}
+          />
+          <CardChromeButton
+            icon="shot"
+            className={capturingScreenshot ? "capture-busy" : ""}
+            title={capturingScreenshot ? "capturing in controlled browser…" : controlledScreenshot ? "recapture authorized page in controlled browser" : "capture authorized page in controlled browser"}
+            onClick={() => { setPickerOpen(false); void captureControlledScreenshot(); }}
           />
           {!drawing && !grabbing && <CardChromeButton
             icon="thread"
@@ -1708,7 +1750,7 @@ export const WebNode = memo(function WebNode({
           title={data.url}
           className="nodrag nowheel"
           style={{ border: "none", background: "#fff" }}
-          onLoad={() => { setAnnotation(null); setGrab(null); setDrawing(false); setGrabbing(false); }}
+          onLoad={() => { setAnnotation(null); setGrab(null); setDrawing(false); setGrabbing(false); setControlledScreenshot(null); }}
         />
         <PreviewRegion key={drawing ? "draw" : "saved"} drawing={drawing} saved={annotation}
           cancel={() => setDrawing(false)}

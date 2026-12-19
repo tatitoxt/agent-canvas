@@ -822,3 +822,85 @@ exec cat
     git("branch", "-D", branch);
   }
 });
+
+test("captures an authorized preview in a controlled browser and includes it in review", async ({ page }, info) => {
+  const { createServer } = await import("node:http");
+  const server = createServer((_, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end('<body style="margin:0;background:#284"><main style="padding:32px;color:white;font:20px system-ui"><h1>Controlled capture target</h1><p>evidence</p></main></body>');
+  });
+  await new Promise<void>(resolveListen => server.listen(0, "127.0.0.1", resolveListen));
+  try {
+    const { port, token, repo } = await boot(page);
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a loopback port");
+    const url = `http://127.0.0.1:${address.port}/`;
+    const name = "capture-" + Date.now();
+    const agentId = await spawnPreviewAgent(port, token, name, url);
+    const agent = page.locator(".agent-card").filter({ hasText: name });
+    await expect(agent).toBeVisible({ timeout: 10_000 });
+    await agent.getByTitle(`Open preview — ${url}`).evaluate((element: HTMLButtonElement) => element.click());
+    const web = page.locator(".react-flow__node[data-id^='web-']").filter({ hasText: url });
+    await expect(web).toBeVisible({ timeout: 5_000 });
+    await expect(web.frameLocator("iframe").locator("h1")).toBeVisible({ timeout: 8_000 });
+
+    await web.getByRole("button", { name: "capture authorized page in controlled browser" }).evaluate((element: HTMLButtonElement) => element.click());
+    await expect(page.locator(".glass-pill").filter({ hasText: "Captured this authorized preview in a controlled browser" }).last()).toBeVisible({ timeout: 10_000 });
+
+    const db = resolve(repo, ".canvas", "board.db");
+    const artifactRow = () => execFileSync("python3", ["-c", `
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    row=db.execute("SELECT id,path,mime,length(blob),text FROM artifacts WHERE kind='web-preview-capture' ORDER BY created_at DESC LIMIT 1").fetchone()
+    print("\\t".join("" if value is None else str(value) for value in row) if row else "")
+`, db]).toString().trim();
+    await expect.poll(artifactRow, { timeout: 5_000 }).not.toBe("");
+    const [artifactId, capturePath, mime, blobBytes, artifactText] = artifactRow().split("\t");
+    expect(artifactId).toMatch(/^art-/);
+    expect(mime).toBe("image/png");
+    expect(Number(blobBytes)).toBeGreaterThan(100);
+    expect(artifactText).toContain("fresh controlled-browser capture");
+    expect(artifactText).toContain("authorization: explicit operator capture action");
+    const pngFacts = execFileSync("python3", ["-c", `
+import struct,sys
+raw=open(sys.argv[1],'rb').read()
+print(len(raw), struct.unpack('>II', raw[16:24]))
+`, capturePath]).toString().trim();
+    expect(pngFacts).toContain("(");
+    expect(Number(pngFacts.split(" ")[0])).toBe(Number(blobBytes));
+
+    await page.locator("button[title^='Tools —']").click();
+    const dock = page.getByRole("dialog", { name: "Tools panel" });
+    await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+    const artifacts = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+    await expect(artifacts).toBeVisible();
+    await artifacts.getByText("Web preview capture · 127.0.0.1", { exact: true }).click();
+    const imageEvidence = artifacts.getByTestId("artifact-image-preview");
+    await expect(imageEvidence).toBeVisible({ timeout: 8_000 });
+    await expect.poll(() => imageEvidence.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(100);
+    await artifacts.screenshot({ path: info.outputPath("controlled-capture-artifact-evidence.png") });
+
+    await web.getByRole("button", { name: "send page to agent" }).evaluate((element: HTMLButtonElement) => element.click());
+    await web.getByRole("menuitem", { name: new RegExp(name) }).evaluate((element: HTMLButtonElement) => element.click());
+    const delivery = page.getByRole("dialog", { name: "Confirm delivery" });
+    await expect(delivery).toContainText(`screenshot: fresh controlled-browser navigation`);
+    await expect(delivery).toContainText(artifactId);
+    await expect(delivery.getByTestId("delivery-payload-preview")).toContainText("freshly navigating this URL in an isolated controlled browser");
+    await expect(delivery.getByTestId("delivery-payload-preview")).toContainText("not the live iframe state");
+    await delivery.screenshot({ path: info.outputPath("controlled-capture-delivery.png") });
+    await delivery.getByRole("button", { name: "Send preview" }).click();
+
+    const deliveredPayload = () => execFileSync("python3", ["-c", `
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    row=db.execute("SELECT te.body FROM thread_events te JOIN agent_threads at ON at.thread_id=te.thread_id WHERE at.agent_id=? AND te.kind='operator_input' AND te.body LIKE '%Review this web preview%' ORDER BY te.seq DESC LIMIT 1",(sys.argv[2],)).fetchone()
+    print(row[0] if row else "")
+`, db, agentId]).toString().trim();
+    await expect.poll(deliveredPayload, { timeout: 5_000 }).toContain(artifactId);
+    expect(deliveredPayload()).toContain(capturePath);
+    expect(deliveredPayload()).toContain("not the live iframe state");
+    expect(deliveredPayload()).not.toContain('"stale":true');
+  } finally {
+    server.close();
+  }
+});

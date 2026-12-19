@@ -461,6 +461,7 @@ locally and ask the operator to restart the daemon.
 | `obsidian_bridge_command` | `dir`, `id`, `command_type`, `path?`, `create?` | Queue a safe plugin command (`open_note`, `create_or_open_note`, `sync_now`) through the vault-local inbox. |
 | `memory_read` / `memory_write` | `node_id` (, `text`)                    | `"main"` = board repo memory; a workspace id = that repo's memory. |
 | `artifact_create` | `board_id?`, `agent_id?`, `kind`, `title`, `path?`, `text?` | Register an agent deliverable (`canvasctl artifact`). |
+| `web_preview_capture` | `board_id?`, `url`, `width`, `height`, `request_id?` | Operator-only controlled-browser capture of one explicitly requested HTTP(S) preview. The daemon validates the viewport, rejects embedded URL credentials, uses an isolated temporary browser profile, writes bounded PNG evidence as a durable artifact, and replies only to the requester because diagnostics can expose local paths or page details. Requires snapshot feature `web_preview_capture`. |
 | `artifact_delete` | `artifact_id`                                      | |
 | `digest`          | —                                                  | Session digest markdown. |
 | `studio_doc`      | `board_id?`                                        | Repo-as-dossier document. |
@@ -543,6 +544,7 @@ Live events:
 | `account_created` / `account_deleted` | `account_id`, `cli`, `label` / `account_id`    |
 | `note_upserted` / `note_deleted` | `note` / `note_id`                               |
 | `artifact_created` / `artifact_deleted` | `artifact` / `artifact_id`                     |
+| `web_preview_capture_result` | `request_id`, `url`, `success`, `artifact_id?`, `path?`, `width?`, `height?`, `byte_len?`, `error?` — requester-direct controlled-browser capture result; the durable artifact still replicates through `artifact_created` |
 | `automation_saved` / `automation_deleted` | `automation` / `automation_id`                 |
 | `loop_saved` / `loop_deleted` | `l` / `loop_id`                                        |
 | `memory`              | `node_id`, `text` — `memory_read` answer                |

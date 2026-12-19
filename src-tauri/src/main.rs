@@ -2599,6 +2599,55 @@ fn artifact_create(
         .map(|_| ())
 }
 
+#[tauri::command]
+async fn web_preview_capture(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    board_id: Option<String>,
+    url: String,
+    width: u32,
+    height: u32,
+) -> Result<serde_json::Value, String> {
+    let store = state.store.clone();
+    let repo_root = state.repo_root.clone();
+    let capture_url = url.clone();
+    let registered = tauri::async_runtime::spawn_blocking(move || {
+        let canvas_dir = store
+            .database_path()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| repo_root.join(".canvas"));
+        let capture = canvasd::preview_capture::capture_preview_screenshot(
+            canvasd::preview_capture::PreviewCaptureRequest {
+                url: capture_url.clone(),
+                width,
+                height,
+                artifact_dir: canvas_dir.join("preview-captures"),
+                browser: None,
+            },
+        )?;
+        canvasd::preview_capture::register_preview_capture(&store, capture, board_id, &capture_url)
+    })
+    .await
+    .map_err(|error| format!("controlled browser capture worker failed: {error}"))??;
+
+    emit_control(
+        &app,
+        &ServerMsg::ArtifactCreated {
+            artifact: registered.artifact.clone(),
+        },
+    );
+    serde_json::to_value(serde_json::json!({
+        "success": true,
+        "artifact_id": registered.artifact.artifact_id,
+        "path": registered.artifact.path,
+        "width": registered.width,
+        "height": registered.height,
+        "byte_len": registered.byte_len,
+    }))
+    .map_err(|error| error.to_string())
+}
+
 #[derive(serde::Serialize)]
 struct ArtifactAssetResponse {
     mime: String,
@@ -6546,6 +6595,7 @@ fn main() {
             session_digest,
             note_upsert,
             note_delete,
+            web_preview_capture,
             artifact_create,
             artifact_asset,
             artifact_delete,

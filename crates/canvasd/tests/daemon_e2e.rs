@@ -3071,6 +3071,174 @@ async fn direct_pty_fallback_receives_agent_token_not_operator_token() {
     assert_eq!(snapshot["type"], "snapshot");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn web_preview_capture_is_operator_authorized_durable_and_requester_direct() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = std::env::temp_dir().join(format!(
+        "canvasd-capture-fixture-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&fixture).unwrap();
+    let png = fixture.join("source.png");
+    std::fs::write(
+        &png,
+        base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            .unwrap(),
+    )
+    .unwrap();
+    let browser = fixture.join("fake-browser.sh");
+    let browser_script = r#"#!/bin/sh
+out=""
+for arg in "$@"; do
+  case "$arg" in
+    --screenshot=*) out="${arg#--screenshot=}" ;;
+  esac
+done
+cp "__PNG__" "$out"
+"#
+    .replace("__PNG__", &png.display().to_string());
+    std::fs::write(&browser, browser_script).unwrap();
+    std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let browser = browser.to_string_lossy().to_string();
+    let d = Daemon::start_with(&[("CANVAS_CONTROLLED_BROWSER", browser.as_str())]);
+
+    let (mut watcher, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("second operator socket");
+    assert_eq!(
+        next_ctrl(&mut watcher, Duration::from_secs(5))
+            .await
+            .unwrap()["type"],
+        "snapshot"
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("operator socket");
+    assert_eq!(
+        next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap()["type"],
+        "snapshot"
+    );
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"web_preview_capture",
+            "board_id":"main",
+            "url":"http://127.0.0.1:3100/preview?token=secret#frag",
+            "width":800,
+            "height":600,
+            "request_id":"capture-1"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "web_preview_capture_result" && m["request_id"] == "capture-1"
+    })
+    .await;
+    let result = seen
+        .iter()
+        .find(|m| m["type"] == "web_preview_capture_result")
+        .unwrap_or_else(|| panic!("capture result missing: {seen:?}"));
+    assert_eq!(result["success"], true, "{result}");
+    let artifact_id = result["artifact_id"].as_str().unwrap();
+    let path = result["path"].as_str().unwrap();
+    assert_eq!(result["width"], 800);
+    assert_eq!(result["height"], 600);
+    assert!(result["byte_len"].as_u64().unwrap() > 0);
+    assert!(std::path::Path::new(path).is_file());
+    assert_eq!(
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let artifact_seen = if seen.iter().any(|m| m["type"] == "artifact_created") {
+        seen.clone()
+    } else {
+        collect_until(&mut ws, Duration::from_secs(2), |m| {
+            m["type"] == "artifact_created" && m["artifact"]["artifact_id"] == artifact_id
+        })
+        .await
+    };
+    let artifact = artifact_seen
+        .iter()
+        .find(|m| m["type"] == "artifact_created" && m["artifact"]["artifact_id"] == artifact_id)
+        .unwrap_or_else(|| panic!("capture artifact event missing: {artifact_seen:?}"));
+    assert_eq!(artifact["artifact"]["kind"], "web-preview-capture");
+    assert_eq!(artifact["artifact"]["mime"], "image/png");
+    let text = artifact["artifact"]["text"].as_str().unwrap();
+    assert!(text.contains("fresh controlled-browser capture"));
+    assert!(text.contains("origin: http://127.0.0.1:3100"));
+    assert!(!text.contains("token=secret"));
+
+    let watcher_seen = collect_until(&mut watcher, Duration::from_millis(700), |_| false).await;
+    assert!(
+        !watcher_seen
+            .iter()
+            .any(|m| m["type"] == "web_preview_capture_result"),
+        "capture diagnostics/result must stay requester-direct: {watcher_seen:?}"
+    );
+    assert!(
+        watcher_seen.iter().any(|m| m["type"] == "artifact_created"),
+        "the durable artifact itself should replicate normally: {watcher_seen:?}"
+    );
+    let _ = std::fs::remove_dir_all(&fixture);
+}
+
+#[tokio::test]
+async fn web_preview_capture_failure_is_correlated_and_requester_direct() {
+    let missing = std::env::temp_dir().join(format!(
+        "canvasd-missing-controlled-browser-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let missing = missing.to_string_lossy().to_string();
+    let d = Daemon::start_with(&[("CANVAS_CONTROLLED_BROWSER", missing.as_str())]);
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("operator socket");
+    assert_eq!(
+        next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap()["type"],
+        "snapshot"
+    );
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"web_preview_capture",
+            "board_id":"main",
+            "url":"http://127.0.0.1:3100/preview",
+            "width":800,
+            "height":600,
+            "request_id":"capture-missing-browser"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "web_preview_capture_result" && m["request_id"] == "capture-missing-browser"
+    })
+    .await;
+    let result = seen
+        .iter()
+        .find(|m| m["type"] == "web_preview_capture_result")
+        .unwrap_or_else(|| panic!("capture failure result missing: {seen:?}"));
+    assert_eq!(result["success"], false, "{result}");
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("controlled browser is not executable"),
+        "{result}"
+    );
+    assert!(result["artifact_id"].is_null(), "{result}");
+}
+
 #[tokio::test]
 async fn agent_tokens_are_scoped_to_self_orchestration() {
     let d = Daemon::start();
@@ -5097,6 +5265,7 @@ async fn scoped_tokens_observer_read_only_and_expiry_revocation() {
         json!({"cmd":"kill_agent","agent_id":"a"}),
         json!({"cmd":"pause_all"}),
         json!({"cmd":"note_upsert","col":"todo","text":"x"}),
+        json!({"cmd":"web_preview_capture","url":"http://127.0.0.1:3100/","width":800,"height":600}),
     ] {
         ws.send(Message::Text(cmd.to_string().into()))
             .await
