@@ -3297,6 +3297,19 @@ fn handle_client_msg_scoped(
             agent_id,
             request_id,
         } => handlers::agents::handle_fork_output(state, send_control, agent_id, request_id),
+        ClientMsg::ForkConversation {
+            agent_id,
+            goal,
+            include_terminal,
+            request_id,
+        } => handlers::agents::handle_fork_conversation(
+            state,
+            send_control,
+            agent_id,
+            goal,
+            include_terminal,
+            request_id,
+        ),
         ClientMsg::ArtifactCreate {
             board_id,
             agent_id,

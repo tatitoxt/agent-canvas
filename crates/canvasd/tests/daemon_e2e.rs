@@ -5743,6 +5743,320 @@ for line in sys.stdin:
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_original() {
+    let fixture = acp_echo_permission_fixture();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let canvas_id = initial
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("snapshot")["canvas_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent_id = spawn_control_agent(&mut ws, "fork-source", &command).await;
+
+    let source_worktree = d.repo.join(".canvas-worktrees").join(&agent_id);
+    std::fs::write(
+        source_worktree.join("fork-marker.txt"),
+        "copied but source-owned\n",
+    )
+    .unwrap();
+
+    let data =
+        base64::engine::general_purpose::STANDARD.encode("original durable question".as_bytes());
+    ws.send(Message::Text(
+        json!({
+            "cmd":"coordinator_input", "request_id":"fork-source-input",
+            "canvas_id":canvas_id, "board_id":"main", "agent_id":agent_id,
+            "data":data, "input_mode":"prompt_text"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let source_events = wait_for_thread_events_matching(
+        &mut ws,
+        &agent_id,
+        "fork-source-events",
+        Duration::from_secs(8),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "fixture reply: original durable question"
+            })
+        },
+    )
+    .await;
+    assert!(
+        source_events
+            .iter()
+            .any(|event| event["kind"] == "operator_input"),
+        "source operator input missing before fork: {source_events:?}"
+    );
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"fork_conversation", "request_id":"conversation-fork-1",
+            "agent_id":agent_id, "goal":"continue the alternative", "include_terminal":false
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let fork_messages = collect_until(&mut ws, Duration::from_secs(10), |m| {
+        m["type"] == "fork_conversation_result" && m["request_id"] == "conversation-fork-1"
+    })
+    .await;
+    let result = fork_messages
+        .iter()
+        .find(|m| m["type"] == "fork_conversation_result")
+        .unwrap_or_else(|| panic!("conversation fork result missing: {fork_messages:?}"));
+    assert_eq!(result["success"], true, "fork failed: {result:?}");
+    let forked_id = result["forked_agent_id"]
+        .as_str()
+        .expect("forked id")
+        .to_string();
+    assert_ne!(forked_id, agent_id);
+    assert_eq!(
+        std::fs::read_to_string(
+            d.repo
+                .join(".canvas-worktrees")
+                .join(&forked_id)
+                .join("fork-marker.txt")
+        )
+        .unwrap(),
+        "copied but source-owned\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(source_worktree.join("fork-marker.txt")).unwrap(),
+        "copied but source-owned\n"
+    );
+
+    let fork_events = wait_for_thread_events_matching(
+        &mut ws,
+        &forked_id,
+        "conversation-fork-events",
+        Duration::from_secs(10),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "system_input"
+                    && event["body"].as_str().is_some_and(|body| {
+                        body.contains("Operator goal: continue the alternative.")
+                            && body.contains("Operator: original durable question")
+                            && body.contains("Agent: fixture reply: original durable question")
+                    })
+            }) && events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"].as_str().is_some_and(|body| {
+                        body.starts_with("fixture reply: Canvas conversation fork for fork-source:")
+                            && body.contains("Operator goal: continue the alternative.")
+                    })
+            })
+        },
+    )
+    .await;
+    assert!(
+        fork_events
+            .iter()
+            .any(|event| event["kind"] == "system_input"),
+        "fork seed missing from durable thread: {fork_events:?}"
+    );
+    let thread_response = read_thread_events(&mut ws, "conversation-fork-thread", &forked_id).await;
+    let source_before =
+        read_thread_events(&mut ws, "conversation-fork-source-before", &agent_id).await;
+    assert_eq!(
+        thread_response["data"]["thread"]["origin_thread_id"],
+        source_before["data"]["thread"]["thread_id"],
+        "fork provenance must point at the source thread: {thread_response:?} vs {source_before:?}"
+    );
+
+    let source_after =
+        read_thread_events(&mut ws, "conversation-fork-source-after", &agent_id).await;
+    let source_after_events = source_after["data"]["events"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        !source_after_events.iter().any(|event| {
+            event["body"]
+                .as_str()
+                .is_some_and(|body| body.contains("Operator goal: continue the alternative"))
+        }),
+        "fork seed leaked into the original thread: {source_after_events:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conversation_fork_injects_a_flattened_seed_into_pty_agents() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let canvas_id = initial
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("snapshot")["canvas_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent_id = spawn_control_agent(&mut ws, "pty-fork-source", "cat").await;
+    let data = base64::engine::general_purpose::STANDARD.encode("pty seed line\r".as_bytes());
+    ws.send(Message::Text(
+        json!({
+            "cmd":"coordinator_input", "request_id":"pty-fork-input",
+            "canvas_id":canvas_id, "board_id":"main", "agent_id":agent_id,
+            "data":data
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let _receipt = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "coordinator_input_result" && m["request_id"] == "pty-fork-input"
+    })
+    .await;
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"fork_conversation", "request_id":"pty-conversation-fork",
+            "agent_id":agent_id, "goal":"continue the pty alternative", "include_terminal":true
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let messages = collect_until(&mut ws, Duration::from_secs(10), |m| {
+        m["type"] == "fork_conversation_result" && m["request_id"] == "pty-conversation-fork"
+    })
+    .await;
+    let result = messages
+        .iter()
+        .find(|m| m["type"] == "fork_conversation_result")
+        .unwrap_or_else(|| panic!("PTY fork result missing: {messages:?}"));
+    assert_eq!(result["success"], true, "PTY fork failed: {result:?}");
+    let forked_id = result["forked_agent_id"]
+        .as_str()
+        .expect("forked id")
+        .to_string();
+
+    let transcript_path = d
+        .repo
+        .join(".canvas/transcripts")
+        .join(format!("{forked_id}.bin"));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut transcript = String::new();
+    while Instant::now() < deadline {
+        transcript = std::fs::read(&transcript_path)
+            .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+            .unwrap_or_default();
+        if transcript.contains("Canvas conversation fork for pty-fork-source:")
+            && transcript.contains("Operator goal: continue the pty alternative.")
+            && transcript.contains("Operator: pty seed line")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        transcript.contains("Canvas conversation fork for pty-fork-source:")
+            && transcript.contains("Operator goal: continue the pty alternative.")
+            && transcript.contains("Operator: pty seed line"),
+        "PTY fork did not visibly receive the flattened seed: {transcript:?}"
+    );
+    assert!(
+        !transcript.contains('\n') || transcript.lines().count() <= 4,
+        "PTY seed should be flattened rather than a multiline paste: {transcript:?}"
+    );
+    let source_transcript = std::fs::read(
+        d.repo
+            .join(".canvas/transcripts")
+            .join(format!("{agent_id}.bin")),
+    )
+    .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+    .unwrap_or_default();
+    assert!(
+        !source_transcript.contains("Operator goal: continue the pty alternative."),
+        "fork seed leaked into the source PTY: {source_transcript:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conversation_fork_fails_cleanly_when_source_worktree_is_missing() {
+    let fixture = acp_echo_permission_fixture();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let _snapshot =
+        collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let agent_id = spawn_control_agent(&mut ws, "missing-worktree-source", &command).await;
+    std::fs::remove_dir_all(d.repo.join(".canvas-worktrees").join(&agent_id)).unwrap();
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"fork_conversation", "request_id":"conversation-fork-missing",
+            "agent_id":agent_id, "goal":"continue", "include_terminal":false
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let messages = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "fork_conversation_result" && m["request_id"] == "conversation-fork-missing"
+    })
+    .await;
+    let result = messages
+        .iter()
+        .find(|m| m["type"] == "fork_conversation_result")
+        .unwrap_or_else(|| panic!("missing-worktree fork result missing: {messages:?}"));
+    assert_eq!(result["success"], false);
+    assert_eq!(result["forked_agent_id"], Value::Null);
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("worktree"),
+        "expected a clean worktree failure: {result:?}"
+    );
+}
+
+#[cfg(unix)]
 fn acp_exact_restore_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "canvasd-acp-restore-fixture-{}-{}",

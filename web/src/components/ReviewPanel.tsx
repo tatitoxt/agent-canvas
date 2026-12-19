@@ -4,6 +4,7 @@ import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
 import { DiffView } from "./DiffView";
+import { ConversationForkDialog } from "./ConversationForkDialog";
 import {
   buildReviewPrompt,
   inlineCommentLine,
@@ -39,6 +40,7 @@ export function ReviewPanel() {
   const setReviewAgent = useBoard((s) => s.setReviewAgent);
   const sendAgentMessage = useBoard((s) => s.sendAgentMessage);
   const forkOutput = useBoard((s) => s.forkOutput);
+  const forkConversation = useBoard((s) => s.forkConversation);
   const forkOutputStates = useBoard((s) => s.forkOutputStates);
   const commentsByAgent = useBoard((s) => s.reviewComments);
   const addReviewComment = useBoard((s) => s.addReviewComment);
@@ -46,6 +48,7 @@ export function ReviewPanel() {
   const notify = useBoard((s) => s.notify);
   const { openTerm } = usePanelActions();
   const [freshSendBaseline, setFreshSendBaseline] = useState<number | null>(null);
+  const [conversationForkOpen, setConversationForkOpen] = useState(false);
 
   const trees = useMemo(
     () =>
@@ -172,6 +175,13 @@ export function ReviewPanel() {
       if (forkedId) setReviewAgent(forkedId);
     });
   }, [selectedId, forkPending, forkOutput, setReviewAgent]);
+  const forkSelectedConversation = useCallback((goal: string, includeTerminal: boolean) => {
+    if (!selectedId || forkPending) return;
+    setConversationForkOpen(false);
+    void forkConversation(selectedId, goal, includeTerminal).then((forkedId) => {
+      if (forkedId) setReviewAgent(forkedId);
+    });
+  }, [selectedId, forkPending, forkConversation, setReviewAgent]);
 
   return (
     <div style={{ ...panelRoot, padding: "10px 12px" }}>
@@ -206,6 +216,14 @@ export function ReviewPanel() {
               onClick={forkSelectedOutput}
             >
               {forkPending ? "forking…" : "fork output"}
+            </button>
+            <button
+              className="cv-mini-btn"
+              title={`fork ${selected.name}'s conversation into a copied worktree with an explicit context seed`}
+              disabled={forkPending}
+              onClick={() => setConversationForkOpen(true)}
+            >
+              fork conversation
             </button>
             <button
               className="cv-mini-btn"
@@ -392,6 +410,14 @@ export function ReviewPanel() {
           </div>
         </>
       )}
+    {selected && conversationForkOpen && (
+      <ConversationForkDialog
+        agent={selected}
+        pending={forkPending}
+        close={() => setConversationForkOpen(false)}
+        confirm={forkSelectedConversation}
+      />
+    )}
     </div>
   );
 }

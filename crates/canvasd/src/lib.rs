@@ -13,6 +13,7 @@ pub mod chain;
 pub mod cli_session;
 pub mod connectors;
 pub mod control;
+pub mod conversation_fork;
 pub mod ctl;
 pub mod detect;
 pub mod export;

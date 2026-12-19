@@ -1500,55 +1500,25 @@ fn agent_worktree_dir(state: &Arc<AppState>, agent_id: &str) -> Option<PathBuf> 
     canvasd::gitship::worktree_for_agent(&state.repo_root, repo, worktree)
 }
 
-pub(crate) fn handle_fork_output(
+fn fork_agent_copy(
     state: &Arc<AppState>,
     send_control: &impl Fn(ServerMsg),
-    agent_id: String,
-    request_id: Option<String>,
-) {
-    let finish =
-        |success: bool, forked_agent_id: Option<String>, output: String, error: Option<String>| {
-            send_control(ServerMsg::ForkOutputResult {
-                request_id: request_id.clone(),
-                agent_id: agent_id.clone(),
-                forked_agent_id,
-                success,
-                output,
-                error,
-            });
-        };
-    let row = match state.store.agent_record(&agent_id) {
+    agent_id: &str,
+    initial_input: Option<String>,
+    origin_thread_id: Option<String>,
+) -> Result<(String, String), String> {
+    let row = match state.store.agent_record(agent_id) {
         Ok(Some(row)) => row,
-        Ok(None) => {
-            finish(
-                false,
-                None,
-                String::new(),
-                Some("agent session not found".into()),
-            );
-            return;
-        }
-        Err(error) => {
-            finish(false, None, String::new(), Some(error.to_string()));
-            return;
-        }
+        Ok(None) => return Err("agent session not found".into()),
+        Err(error) => return Err(error.to_string()),
     };
     let (_, source_name, command, _, _, workspace_id, permission, board_id, account_id) = row;
-    let source_cwd = match state.store.agent_cwd(&agent_id) {
-        Ok(cwd) => cwd,
-        Err(error) => {
-            finish(false, None, String::new(), Some(error.to_string()));
-            return;
-        }
-    };
-    let Some(source_worktree) = agent_worktree_dir(state, &agent_id) else {
-        finish(
-            false,
-            None,
-            String::new(),
-            Some("no worktree for agent".into()),
-        );
-        return;
+    let source_cwd = state
+        .store
+        .agent_cwd(agent_id)
+        .map_err(|error| error.to_string())?;
+    let Some(source_worktree) = agent_worktree_dir(state, agent_id) else {
+        return Err("no worktree for agent".into());
     };
     let repo_root = workspace_id
         .as_deref()
@@ -1556,18 +1526,9 @@ pub(crate) fn handle_fork_output(
         .map(PathBuf::from)
         .unwrap_or_else(|| state.repo_root.clone());
     let fork_name = format!("{source_name} fork");
-    let prepared = match canvasd::fork::prepare_copy(
-        &state.agents,
-        &repo_root,
-        &source_worktree,
-        &fork_name,
-    ) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            finish(false, None, String::new(), Some(error.to_string()));
-            return;
-        }
-    };
+    let prepared =
+        canvasd::fork::prepare_copy(&state.agents, &repo_root, &source_worktree, &fork_name)
+            .map_err(|error| error.to_string())?;
     let target_worktree = prepared.target_worktree.clone();
     match spawn_agent_preallocated(
         state,
@@ -1579,11 +1540,36 @@ pub(crate) fn handle_fork_output(
         &permission,
         board_id.as_deref(),
         account_id.as_deref(),
-        None,
+        initial_input.as_deref(),
         None,
     ) {
         Ok((forked_id, board, ready)) => {
             let _ = ready.send(());
+            if let Some(origin_thread_id) = origin_thread_id {
+                if let Err(error) = state
+                    .store
+                    .mark_agent_thread_origin(&forked_id, &origin_thread_id)
+                {
+                    warn!(%error, agent_id = %forked_id, "failed to record conversation fork provenance");
+                }
+            }
+            if let Some(text) = initial_input {
+                // Same boot delay as ordinary quick requests. ACP receives one
+                // structured prompt; PTY providers receive the flattened seed as
+                // one line plus Enter.
+                let gate_state = state.clone();
+                let target = forked_id.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    if gate_state.agents.is_acp(&target) {
+                        let _ = gate_state.agents.write_prompt(&target, &text, None);
+                    } else {
+                        let mut data = text.into_bytes();
+                        data.push(b'\r');
+                        let _ = gated_write(&gate_state, &target, &data);
+                    }
+                });
+            }
             let worktree = state
                 .agents
                 .worktree(&forked_id)
@@ -1612,13 +1598,103 @@ pub(crate) fn handle_fork_output(
                 path_details,
                 branch: crate::worktree_branch(&target_worktree),
             });
-            finish(true, Some(forked_id), prepared.outcome.output, None);
+            Ok((forked_id, prepared.outcome.output))
         }
         Err(error) => {
             let _ = state.agents.kill(&prepared.agent_id);
             let _ = canvasd::fork::discard_prepared(&repo_root, &prepared);
-            finish(false, None, String::new(), Some(error.to_string()));
+            Err(error.to_string())
         }
+    }
+}
+
+pub(crate) fn handle_fork_output(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    request_id: Option<String>,
+) {
+    let finish =
+        |success: bool, forked_agent_id: Option<String>, output: String, error: Option<String>| {
+            send_control(ServerMsg::ForkOutputResult {
+                request_id: request_id.clone(),
+                agent_id: agent_id.clone(),
+                forked_agent_id,
+                success,
+                output,
+                error,
+            });
+        };
+    match fork_agent_copy(state, send_control, &agent_id, None, None) {
+        Ok((forked_id, output)) => finish(true, Some(forked_id), output, None),
+        Err(error) => finish(false, None, String::new(), Some(error)),
+    }
+}
+
+pub(crate) fn handle_fork_conversation(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    goal: Option<String>,
+    include_terminal: Option<bool>,
+    request_id: Option<String>,
+) {
+    let finish =
+        |success: bool, forked_agent_id: Option<String>, output: String, error: Option<String>| {
+            send_control(ServerMsg::ForkConversationResult {
+                request_id: request_id.clone(),
+                agent_id: agent_id.clone(),
+                forked_agent_id,
+                success,
+                output,
+                error,
+            });
+        };
+    let source_name = match state.store.agent_record(&agent_id) {
+        Ok(Some(row)) => row.1,
+        Ok(None) => {
+            finish(
+                false,
+                None,
+                String::new(),
+                Some("agent session not found".into()),
+            );
+            return;
+        }
+        Err(error) => {
+            finish(false, None, String::new(), Some(error.to_string()));
+            return;
+        }
+    };
+    let terminal_tail = if include_terminal.unwrap_or(true) {
+        state.agents.scrollback(&agent_id).map(|bytes| {
+            canvasd::agent::strip_ansi(&String::from_utf8_lossy(&bytes)).replace('\r', "")
+        })
+    } else {
+        None
+    };
+    let seed = match canvasd::conversation_fork::build_conversation_fork_seed(
+        &state.store,
+        &agent_id,
+        &source_name,
+        goal.as_deref().unwrap_or(""),
+        terminal_tail.as_deref(),
+    ) {
+        Ok(seed) => seed,
+        Err(error) => {
+            finish(false, None, String::new(), Some(error.to_string()));
+            return;
+        }
+    };
+    match fork_agent_copy(
+        state,
+        send_control,
+        &agent_id,
+        Some(seed.prompt),
+        seed.origin_thread_id,
+    ) {
+        Ok((forked_id, output)) => finish(true, Some(forked_id), output, None),
+        Err(error) => finish(false, None, String::new(), Some(error)),
     }
 }
 

@@ -418,6 +418,8 @@ export type ForkOutputResult = {
   error?: string | null;
 };
 
+export type ForkConversationResult = ForkOutputResult;
+
 export type ServerMsg =
   | { type: "spawn_failed"; name: string; message: string }
   | { type: "bots"; request_id: string; data: BotData | null; error: string | null }
@@ -487,6 +489,7 @@ export type ServerMsg =
   | { type: "git_pushed"; agent_id: string; output: string }
   | ({ type: "git_ship_result" } & GitShipResult)
   | ({ type: "fork_output_result" } & ForkOutputResult)
+  | ({ type: "fork_conversation_result" } & ForkConversationResult)
   | { type: "studio_doc_md"; text: string }
   | { type: "vault_listing"; dir: string; entries: string[] }
   | { type: "vault_list_result"; dir: string; request_id: string; entries: string[] | null; error: string | null }
@@ -644,6 +647,7 @@ export class CanvasClient {
   private pendingMemoryCardWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private pendingGitShips = new Map<string, { resolve: (result: GitShipResult) => void; reject: (error: Error) => void; timeout: number }>();
   private pendingForkOutputs = new Map<string, { resolve: (result: ForkOutputResult) => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingForkConversations = new Map<string, { resolve: (result: ForkConversationResult) => void; reject: (error: Error) => void; timeout: number }>();
   private supportsVaultAssetAck = false;
   private supportsVaultWriteAck = false;
   private supportsVaultMutationAck = false;
@@ -660,6 +664,7 @@ export class CanvasClient {
   private supportsGitShip = false;
   private supportsGitShipPaths = false;
   private supportsForkOutput = false;
+  private supportsConversationFork = false;
   private supportsPlanTaskLaunch = false;
   private supportsBotAtomicLaunch = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
@@ -777,6 +782,7 @@ export class CanvasClient {
           this.supportsGitShip = msg.features?.includes("git_ship") ?? false;
           this.supportsGitShipPaths = msg.features?.includes("git_ship_paths") ?? false;
           this.supportsForkOutput = msg.features?.includes("fork_output") ?? false;
+          this.supportsConversationFork = msg.features?.includes("conversation_fork") ?? false;
           this.supportsPlanTaskLaunch = msg.features?.includes("plan_task_launch") ?? false;
           this.supportsAgentThreads = msg.features?.includes("agent_threads") ?? false;
           this.supportsAgentThreadLive = msg.features?.includes("agent_thread_live") ?? false;
@@ -850,6 +856,13 @@ export class CanvasClient {
             this.pendingForkOutputs.delete(msg.request_id);
             pending.resolve(msg);
           }
+        } else if (msg.type === "fork_conversation_result" && msg.request_id) {
+          const pending = this.pendingForkConversations.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingForkConversations.delete(msg.request_id);
+            pending.resolve(msg);
+          }
         } else if (msg.type === "memory" && !this.supportsMemoryWriteAck) {
           for (const [requestId, pending] of this.pendingMemoryWrites) {
             if (pending.nodeId === msg.node_id && pending.text === msg.text) {
@@ -914,6 +927,11 @@ export class CanvasClient {
         clearTimeout(pending.timeout);
         pending.reject(new Error("Connection closed before fork output finished; check the worktree before retrying."));
         this.pendingForkOutputs.delete(id);
+      }
+      for (const [id, pending] of this.pendingForkConversations) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before conversation fork finished; check the worktree before retrying."));
+        this.pendingForkConversations.delete(id);
       }
       for (const [id, pending] of this.connectorListRequests) {
         clearTimeout(pending.timeout);
@@ -1737,6 +1755,24 @@ export class CanvasClient {
         clearTimeout(timeout);
         this.pendingForkOutputs.delete(requestId);
         reject(new Error("Canvas is offline; fork output was not sent."));
+      }
+    });
+  }
+
+  forkConversation(agentId: string, goal: string, includeTerminal: boolean): Promise<ForkConversationResult> {
+    if (!this.supportsConversationFork) return Promise.reject(new Error("This Canvas daemon does not support conversation fork yet; restart it before forking."));
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; conversation fork was not sent."));
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `fork-conversation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingForkConversations.delete(requestId);
+        reject(new Error("Timed out waiting for conversation fork; check the worktree before retrying."));
+      }, 30_000);
+      this.pendingForkConversations.set(requestId, { resolve, reject, timeout });
+      if (!this.send({ cmd: "fork_conversation", agent_id: agentId, goal, include_terminal: includeTerminal, request_id: requestId }, false)) {
+        clearTimeout(timeout);
+        this.pendingForkConversations.delete(requestId);
+        reject(new Error("Canvas is offline; conversation fork was not sent."));
       }
     });
   }

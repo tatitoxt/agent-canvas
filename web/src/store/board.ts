@@ -1038,6 +1038,9 @@ export type BoardState = {
    * the forked agent id on success. This is file output, not provider
    * conversation state. */
   forkOutput: (agentId: string) => Promise<string | null>;
+  /** Fork files plus a bounded conversation-context seed into a fresh agent.
+   * Exact provider history is only a future capability-gated adapter path. */
+  forkConversation: (agentId: string, goal: string, includeTerminal: boolean) => Promise<string | null>;
   forkOutputStates: Record<string, { startedAt: number }>;
   notify: (text: string) => void;
   dismissNotice: (id: number) => void;
@@ -1901,6 +1904,31 @@ export const useBoard = create<BoardState>((set, get) => ({
     } catch (error) {
       clear();
       get().notify(`fork output failed — ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  },
+  forkConversation: async (agentId, goal, includeTerminal) => {
+    if (!daemon.client) { get().notify("daemon offline"); return null; }
+    set((st) => ({ forkOutputStates: { ...st.forkOutputStates, [agentId]: { startedAt: Date.now() } } }));
+    const clear = () => set((st) => {
+      const forkOutputStates = { ...st.forkOutputStates };
+      delete forkOutputStates[agentId];
+      return { forkOutputStates };
+    });
+    try {
+      const result = await daemon.client.forkConversation(agentId, goal, includeTerminal);
+      clear();
+      if (!result.success || !result.forked_agent_id) {
+        const detail = (result.error || result.output || "unknown error").replace(/\s+/g, " ").trim();
+        get().notify(`conversation fork failed — ${detail.length > 240 ? `${detail.slice(0, 240)}…` : detail}`);
+        return null;
+      }
+      const sourceName = get().agents[agentId]?.name ?? "agent";
+      get().notify(`forked ${sourceName}'s conversation with a context seed`);
+      return result.forked_agent_id;
+    } catch (error) {
+      clear();
+      get().notify(`conversation fork failed — ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   },

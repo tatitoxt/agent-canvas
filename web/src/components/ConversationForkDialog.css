@@ -1,0 +1,185 @@
+.cv-conversation-fork {
+  margin: auto;
+  width: min(520px, calc(100vw - 28px));
+  max-height: min(720px, calc(100vh - 28px));
+  padding: 0;
+  overflow: hidden;
+  color: var(--cv-text-main);
+  background: var(--cv-surface-1);
+  border: 1px solid var(--cv-glass-edge);
+  border-radius: 18px;
+  box-shadow: var(--cv-card-shadow);
+  font-size: 13px;
+}
+
+.cv-conversation-fork::backdrop {
+  background: rgb(3 5 10 / 56%);
+  backdrop-filter: blur(4px);
+}
+
+.cv-conversation-fork form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  max-height: inherit;
+  overflow-y: auto;
+}
+
+.cv-conversation-fork header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--cv-hairline);
+}
+
+.cv-conversation-fork header strong {
+  font-size: var(--cv-text-md);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.cv-conversation-fork header span,
+.cv-conversation-fork p,
+.cv-conversation-fork small {
+  color: var(--cv-ink-dim);
+  font-size: var(--cv-text-xxs);
+  line-height: 1.45;
+}
+
+.cv-conversation-fork dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--cv-hairline);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--cv-surface-2) 72%, transparent);
+}
+
+.cv-conversation-fork dl div {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+}
+
+.cv-conversation-fork dt {
+  color: var(--cv-ink-faint);
+  font-size: var(--cv-text-xxs);
+}
+
+.cv-conversation-fork dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--cv-text-main);
+  font-size: var(--cv-text-xs);
+}
+
+.cv-fork-goal {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: var(--cv-ink-dim);
+  font-size: var(--cv-text-xxs);
+}
+
+.cv-fork-goal textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 92px;
+  max-height: 180px;
+  padding: 10px 11px;
+  color: var(--cv-text-main);
+  background: var(--cv-surface-1);
+  border: 1px solid var(--cv-glass-edge);
+  border-radius: 10px;
+  font: inherit;
+  line-height: 1.45;
+}
+
+.cv-fork-goal textarea:focus {
+  outline: 2px solid color-mix(in srgb, var(--cv-accent) 52%, transparent);
+  outline-offset: 1px;
+  border-color: var(--cv-accent);
+}
+
+.cv-fork-goal small {
+  align-self: flex-end;
+  color: var(--cv-ink-faint);
+}
+
+.cv-fork-goal small[data-over="true"] {
+  color: var(--cv-danger, #ff7a7a);
+  font-weight: 650;
+}
+
+.cv-fork-terminal {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--cv-ink-dim);
+  font-size: var(--cv-text-xs);
+  line-height: 1.4;
+}
+
+.cv-fork-terminal input {
+  margin: 2px 0 0;
+  accent-color: var(--cv-accent);
+}
+
+.cv-conversation-fork p {
+  margin: 0;
+  padding: 9px 11px;
+  border-left: 3px solid color-mix(in srgb, var(--cv-accent) 68%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--cv-accent) 7%, transparent);
+}
+
+.cv-conversation-fork footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.cv-conversation-fork button {
+  min-height: 32px;
+  padding: 7px 12px;
+  color: inherit;
+  background: var(--cv-surface-1);
+  border: 1px solid var(--cv-glass-edge);
+  border-radius: 9px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.cv-conversation-fork button[type="submit"] {
+  color: #161616;
+  background: var(--cv-accent);
+  border-color: transparent;
+  font-weight: 650;
+}
+
+.cv-conversation-fork button:enabled:hover {
+  filter: brightness(1.1);
+}
+
+.cv-conversation-fork button:disabled {
+  opacity: .58;
+  cursor: default;
+}
+
+@media (max-width: 430px) {
+  .cv-conversation-fork form {
+    padding: 14px;
+  }
+
+  .cv-conversation-fork dl div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}

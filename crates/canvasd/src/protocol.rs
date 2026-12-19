@@ -405,6 +405,19 @@ pub enum ClientMsg {
         #[serde(default)]
         request_id: Option<String>,
     },
+    /// Fork a conversation by copying the worktree and seeding a fresh agent
+    /// with operator-reviewed historical context. This is the explicit fallback
+    /// when exact provider-session forking is unavailable; it never mutates or
+    /// copies events into the original thread.
+    ForkConversation {
+        agent_id: String,
+        #[serde(default)]
+        goal: Option<String>,
+        #[serde(default)]
+        include_terminal: Option<bool>,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
     /// Register an artifact (an agent's deliverable — a report, plan,
     /// exported file). Agents emit these via canvasctl.
     ArtifactCreate {
@@ -1249,6 +1262,17 @@ pub enum ServerMsg {
     /// `forked_agent_id` appears only after the fresh fork was spawned and its
     /// output copy completed.
     ForkOutputResult {
+        request_id: Option<String>,
+        agent_id: String,
+        forked_agent_id: Option<String>,
+        success: bool,
+        output: String,
+        error: Option<String>,
+    },
+    /// Correlated result for a ForkConversation request. The forked agent uses
+    /// a copied worktree and receives a bounded historical context seed; exact
+    /// provider history is not claimed unless a future adapter reports it.
+    ForkConversationResult {
         request_id: Option<String>,
         agent_id: String,
         forked_agent_id: Option<String>,
