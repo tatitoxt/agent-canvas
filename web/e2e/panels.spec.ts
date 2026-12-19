@@ -2829,7 +2829,7 @@ test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", a
   await panel.getByRole("button", { name: "create" }).click();
   const heading = panel.getByText(title, { exact: true });
   await expect(heading).toBeVisible();
-  const row = heading.locator("xpath=../..");
+  const row = panel.locator("[data-artifact-row]", { hasText: title }).first();
   const obsidian = row.locator("button[title^='save to your Obsidian vault']");
   await obsidian.click();
   await expect.poll(() => {
@@ -2865,7 +2865,7 @@ test("Artifacts surface a capacity rejection instead of silently failing", async
   await panel.getByPlaceholder("title").fill("Capacity test artifact");
   await panel.getByPlaceholder("contents (optional)").fill("capacity test body");
   await panel.getByRole("button", { name: "create" }).click();
-  const row = panel.getByText("Capacity test artifact", { exact: true }).locator("xpath=../..");
+  const row = panel.locator("[data-artifact-row]", { hasText: "Capacity test artifact" }).first();
   await page.route("**/api/share", async (route) => route.fulfill({ status: 429, body: "share storage limit reached" }));
   await row.locator("button[title^='publish']").click();
   await expect(page.getByText(/Share capacity reached \(128 links \/ 64 MiB\)/)).toBeVisible();

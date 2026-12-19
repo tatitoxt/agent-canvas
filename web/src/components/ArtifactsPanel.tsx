@@ -598,6 +598,7 @@ export function ArtifactsPanel() {
     return (
             <div
               key={a.artifact_id}
+              data-artifact-row={a.artifact_id}
               style={{ margin: "0 4px 6px", padding: "9px 12px", borderRadius: 14, background: "var(--cv-glass-hi)", display: "flex", flexDirection: "column", gap: 6 }}
             >
               <div style={{ display: "flex", alignItems: "flex-start", gap: 10, width: "100%", minWidth: 0 }}>
