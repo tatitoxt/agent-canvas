@@ -154,10 +154,17 @@ test("conversation fork seeds durable context into a copied ACP worktree", async
   await expect(dialog).toBeHidden();
   await expect(page.locator(".glass-pill").filter({ hasText: "conversation with a context seed" })).toBeVisible({ timeout: 10_000 });
 
-  const agentIds = await page.locator(".react-flow__node[data-id]").evaluateAll((nodes) =>
-    nodes.map((node) => node.getAttribute("data-id")).filter((id): id is string => Boolean(id))
-  );
-  const forkedId = agentIds.find((id) => id !== agentId && !id.startsWith("panel-"));
+  let forkedId: string | undefined;
+  await expect.poll(async () => {
+    const agentIds = await page.locator(".react-flow__node[data-id]").evaluateAll((nodes) =>
+      nodes
+        .filter((node) => node.querySelector(".agent-card"))
+        .map((node) => node.getAttribute("data-id"))
+        .filter((id): id is string => Boolean(id))
+    );
+    forkedId = agentIds.find((id) => id !== agentId && !id.startsWith("panel-"));
+    return forkedId;
+  }, { timeout: 8_000 }).not.toBeUndefined();
   expect(forkedId).toBeTruthy();
   const forkCard = page.locator(`.react-flow__node[data-id="${forkedId}"] .agent-card`);
   await expect(forkCard).toBeVisible({ timeout: 10_000 });
