@@ -128,6 +128,17 @@ describe("inline review comments", () => {
     expect(payload.comments[0]).toMatchObject({ file: "src/app.ts", line: 2, side: "new", comment: "use a clearer name" });
   });
 
+  it("marks only stale references so the receiving agent treats anchors as historical", async () => {
+    const { prepareInlineCommentsPrompt } = await import("./reviewContext");
+    const first = makeComment("use a clearer name");
+    const second = { ...makeComment("cover this with a test"), id: "comment-2" };
+    const prepared = prepareInlineCommentsPrompt([first, second], new Set([second.id]));
+    expect(prepared.prompt).toContain("anchors only as historical reference data");
+    const payload = JSON.parse(prepared.prompt.split("Payload: ")[1]);
+    expect(payload.comments[0].stale).toBeUndefined();
+    expect(payload.comments[1].stale).toBe(true);
+  });
+
   it("drops comments rather than emitting an oversized batch", async () => {
     const { prepareInlineCommentsPrompt } = await import("./reviewContext");
     const comments = Array.from({ length: 8 }, (_, index) => ({
