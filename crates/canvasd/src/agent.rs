@@ -1418,6 +1418,12 @@ impl AgentManager {
             .unwrap_or(false)
     }
 
+    pub fn acp_provider_session_id(&self, agent_id: &str) -> Option<String> {
+        self.acp_service()
+            .ok()
+            .and_then(|service| service.provider_session_id(agent_id))
+    }
+
     pub fn acp_try_begin_exact_fork(&self, agent_id: &str) -> Option<ExactForkHold> {
         self.acp_service()
             .ok()

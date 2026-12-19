@@ -1705,6 +1705,7 @@ pub(crate) fn handle_fork_conversation(
             &agent_id,
             before_seq,
             state.agents.acp_fork_capable(&agent_id),
+            state.agents.acp_provider_session_id(&agent_id).as_deref(),
         ) {
             Ok(session_id) => session_id,
             Err(error) => {

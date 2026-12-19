@@ -100,6 +100,7 @@ struct SharedSessionState {
     fork_capable: bool,
     exact_fork_active: bool,
     pending_durable_turns: usize,
+    provider_session_id: Option<String>,
 }
 
 impl SharedSessionState {
@@ -110,6 +111,7 @@ impl SharedSessionState {
             fork_capable: false,
             exact_fork_active: false,
             pending_durable_turns: 0,
+            provider_session_id: None,
         }
     }
 }
@@ -324,6 +326,15 @@ impl AcpConversationService {
             .is_some_and(|state| state.fork_capable)
     }
 
+    pub fn provider_session_id(&self, agent_id: &str) -> Option<String> {
+        self.inner
+            .states
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .and_then(|state| state.provider_session_id.clone())
+    }
+
     /// Hold the source conversation at a stable finished boundary while the
     /// provider copies its current session. Without this hold an operator
     /// prompt can slip between the eligibility check and `session/fork`, making
@@ -447,6 +458,12 @@ impl Actor {
         }
     }
 
+    fn set_provider_session_id(&self, agent_id: &str, session_id: &str) {
+        if let Some(state) = self.states.lock().unwrap().get_mut(agent_id) {
+            state.provider_session_id = Some(session_id.to_string());
+        }
+    }
+
     fn clear_prompt(&self, agent_id: &str) {
         if let Some(state) = self.states.lock().unwrap().get_mut(agent_id) {
             state.prompt_active = false;
@@ -533,6 +550,7 @@ impl Actor {
                     .and_then(|capabilities| capabilities.get("fork"))
                     .is_some_and(|fork| !fork.is_null());
                 self.set_fork_capable(agent_id, fork_capable);
+                self.set_provider_session_id(agent_id, &session_id);
                 self.emit(AcpConversationEvent::SessionStarted {
                     agent_id: agent_id.to_string(),
                     session_id,

@@ -410,18 +410,21 @@ resolution that occurs after its matching request inside the same thread.
 Conversation fork always copies the source agent's git-visible worktree into
 a fresh agent, but has two explicitly reported conversation modes. At the
 latest finished turn of a live `acp:` v1 runtime whose provider advertises
-`sessionCapabilities.fork`, canvasd first performs a pre-registration
+`sessionCapabilities.fork`, and whose live provider session id still matches
+the durable session descriptor, canvasd first performs a pre-registration
 `session/fork` into the copied worktree and then validates that the returned
 provider session can be resumed or loaded from a fresh adapter process. Only
 after both steps succeed is the result reported as `fork_mode:
 "provider_exact"`; a fork/validation failure fails the operation instead of
-mislabeling seeded context. While those two provider calls run, canvasd holds
-new ACP input on the source conversation so the copied boundary cannot move
-after eligibility was checked. Provider-native history copies the provider's full
-session state; the memory/setup exclusions below apply only to the seed. That
-history belongs to the provider session and is not replayed as old Canvas
-thread rows in the fork. Older checkpoints, active turns, PTY agents, and
-providers without the capability use `fork_mode: "context_seed"`: a bounded one-line prompt built only from
+mislabeling seeded context. Before validating that boundary, canvasd holds
+new ACP input on the source conversation; a just-completed turn also remains
+ineligible until its projection is committed to the durable thread. The copied
+boundary therefore cannot move after eligibility was checked. Provider-native
+history copies the provider's full session state; the memory/setup exclusions
+below apply only to the seed. That history belongs to the provider session and
+is not replayed as old Canvas thread rows in the fork. Older checkpoints,
+active turns, PTY agents, and providers without the capability use
+`fork_mode: "context_seed"`: a bounded one-line prompt built only from
 durable operator/model messages. Memory, setup envelopes, approvals, receipts
 and tool internals are never copied into that seed, and optional terminal
 scrollback is current output rather than checkpointed history. When the daemon

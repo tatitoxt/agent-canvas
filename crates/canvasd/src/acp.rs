@@ -492,8 +492,8 @@ async fn fork_session_inner(
     match result {
         Ok(session_id) => {
             ensure!(
-                !session_id.is_empty(),
-                "ACP agent returned an empty forked session id"
+                !session_id.is_empty() && session_id.len() <= 512,
+                "ACP agent returned an invalid forked session id"
             );
             Ok(session_id)
         }

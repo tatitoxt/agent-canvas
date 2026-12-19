@@ -180,6 +180,7 @@ pub fn exact_provider_fork_source_session(
     agent_id: &str,
     before_seq: Option<i64>,
     fork_capable: bool,
+    live_session_id: Option<&str>,
 ) -> Result<Option<String>> {
     if !fork_capable
         || !conversation_checkpoint_is_latest(store, agent_id, before_seq)?
@@ -193,6 +194,7 @@ pub fn exact_provider_fork_source_session(
             session.provider == "acp"
                 && session.adapter_version == 1
                 && session.session_id.is_some()
+                && session.session_id.as_deref() == live_session_id
         })
         .and_then(|session| session.session_id))
 }
@@ -398,15 +400,47 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            exact_provider_fork_source_session(&store, "agent-fork", None, true).unwrap(),
+            exact_provider_fork_source_session(
+                &store,
+                "agent-fork",
+                None,
+                true,
+                Some("provider-session")
+            )
+            .unwrap(),
             Some("provider-session".to_string())
         );
         assert_eq!(
-            exact_provider_fork_source_session(&store, "agent-fork", Some(3), true).unwrap(),
+            exact_provider_fork_source_session(
+                &store,
+                "agent-fork",
+                Some(3),
+                true,
+                Some("provider-session")
+            )
+            .unwrap(),
             None
         );
         assert_eq!(
-            exact_provider_fork_source_session(&store, "agent-fork", None, false).unwrap(),
+            exact_provider_fork_source_session(
+                &store,
+                "agent-fork",
+                None,
+                false,
+                Some("provider-session")
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            exact_provider_fork_source_session(
+                &store,
+                "agent-fork",
+                None,
+                true,
+                Some("other-session")
+            )
+            .unwrap(),
             None
         );
     }
