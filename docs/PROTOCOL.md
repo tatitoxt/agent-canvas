@@ -418,9 +418,12 @@ SQLite sequence cutoff: only events with `seq` lower than that bound may seed
 the fork. Current clients pin the operator-selected finished-turn checkpoint
 (or, for PTY threads without authoritative model output, an operator-input
 boundary) before submit, so later source-thread activity cannot silently enter
-the fork. Older clients may omit `before_seq` and keep the latest-tail behavior;
-older daemons do not advertise checkpoint pinning and clients must not present
-a selected checkpoint as authoritative there.
+the fork. If an explicit cutoff no longer contains any seedable operator/model
+event (for example after the source thread is cleared or replaced), the fork
+fails closed instead of inventing an empty checkpointed seed. Older clients may
+omit `before_seq` and keep the latest-tail behavior; older daemons do not
+advertise checkpoint pinning and clients must not present a selected checkpoint
+as authoritative there.
 
 ### Kanban notes, vault, memory, artifacts
 
