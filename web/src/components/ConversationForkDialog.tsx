@@ -9,7 +9,7 @@ type Props = {
   agent: LiveAgent;
   pending: boolean;
   close: () => void;
-  confirm: (goal: string, includeTerminal: boolean, beforeSeq?: number) => void;
+  confirm: (goal: string, includeTerminal: boolean, beforeSeq?: number, checkpointEventId?: string) => void;
 };
 
 function previewText(text: string) {
@@ -89,7 +89,7 @@ function Dialog({ agent, pending, close, confirm }: Props) {
   >
     <form onSubmit={(event) => {
       event.preventDefault();
-      if (!pending && !contextLoading) confirm(goal, includeTerminal, beforeSeq);
+      if (!pending && !contextLoading) confirm(goal, includeTerminal, beforeSeq, selectedCheckpoint?.event_id);
     }}>
       <header>
         <strong>Fork conversation</strong>

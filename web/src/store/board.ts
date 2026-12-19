@@ -1038,9 +1038,9 @@ export type BoardState = {
    * the forked agent id on success. This is file output, not provider
    * conversation state. */
   forkOutput: (agentId: string) => Promise<string | null>;
-  /** Fork files plus a bounded conversation-context seed into a fresh agent.
-   * Exact provider history is only a future capability-gated adapter path. */
-  forkConversation: (agentId: string, goal: string, includeTerminal: boolean, beforeSeq?: number) => Promise<string | null>;
+  /** Fork files plus either exact provider history or a bounded
+   * conversation-context seed into a fresh agent, depending on capabilities. */
+  forkConversation: (agentId: string, goal: string, includeTerminal: boolean, beforeSeq?: number, checkpointEventId?: string) => Promise<string | null>;
   forkOutputStates: Record<string, { startedAt: number }>;
   notify: (text: string) => void;
   dismissNotice: (id: number) => void;
@@ -1908,7 +1908,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return null;
     }
   },
-  forkConversation: async (agentId, goal, includeTerminal, beforeSeq) => {
+  forkConversation: async (agentId, goal, includeTerminal, beforeSeq, checkpointEventId) => {
     if (!daemon.client) { get().notify("daemon offline"); return null; }
     set((st) => ({ forkOutputStates: { ...st.forkOutputStates, [agentId]: { startedAt: Date.now() } } }));
     const clear = () => set((st) => {
@@ -1917,7 +1917,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return { forkOutputStates };
     });
     try {
-      const result = await daemon.client.forkConversation(agentId, goal, includeTerminal, beforeSeq);
+      const result = await daemon.client.forkConversation(agentId, goal, includeTerminal, beforeSeq, checkpointEventId);
       clear();
       if (!result.success || !result.forked_agent_id) {
         const detail = (result.error || result.output || "unknown error").replace(/\s+/g, " ").trim();

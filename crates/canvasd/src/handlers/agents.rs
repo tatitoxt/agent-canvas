@@ -1643,6 +1643,7 @@ pub(crate) fn handle_fork_conversation(
     goal: Option<String>,
     include_terminal: Option<bool>,
     before_seq: Option<i64>,
+    checkpoint_event_id: Option<String>,
     request_id: Option<String>,
 ) {
     let finish = |success: bool,
@@ -1677,6 +1678,18 @@ pub(crate) fn handle_fork_conversation(
             return;
         }
     };
+    let checkpoint = match canvasd::conversation_fork::resolve_conversation_fork_checkpoint(
+        &state.store,
+        &agent_id,
+        before_seq,
+        checkpoint_event_id.as_deref(),
+    ) {
+        Ok(checkpoint) => checkpoint,
+        Err(error) => {
+            finish(false, None, String::new(), Some(error.to_string()), None);
+            return;
+        }
+    };
     let terminal_tail = if include_terminal.unwrap_or(false) {
         state.agents.scrollback(&agent_id).map(|bytes| {
             canvasd::agent::strip_ansi(&String::from_utf8_lossy(&bytes)).replace('\r', "")
@@ -1690,7 +1703,8 @@ pub(crate) fn handle_fork_conversation(
         &source_name,
         goal.as_deref().unwrap_or(""),
         terminal_tail.as_deref(),
-        before_seq,
+        checkpoint.before_seq,
+        checkpoint.thread_id.as_deref(),
     ) {
         Ok(seed) => seed,
         Err(error) => {
@@ -1703,7 +1717,8 @@ pub(crate) fn handle_fork_conversation(
         match canvasd::conversation_fork::exact_provider_fork_source_session(
             &state.store,
             &agent_id,
-            before_seq,
+            checkpoint.before_seq,
+            checkpoint_event_id.as_deref(),
             state.agents.acp_fork_capable(&agent_id),
             state.agents.acp_provider_session_id(&agent_id).as_deref(),
         ) {

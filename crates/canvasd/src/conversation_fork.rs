@@ -147,6 +147,54 @@ pub fn render_conversation_fork_seed(
     }
 }
 
+/// Durable fork checkpoint resolved against the active conversation thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationForkCheckpoint {
+    pub before_seq: Option<i64>,
+    /// Explicit source thread captured with the event identity. Keeping this
+    /// alongside the cutoff lets the seed read the same immutable history even
+    /// if the agent is given a fresh replacement thread immediately after
+    /// validation.
+    pub thread_id: Option<String>,
+}
+
+/// Resolve the authoritative durable cutoff for a fork request. A bare
+/// `before_seq` remains the compatibility path for older clients; when the
+/// client pins an event id, that event must still exist in the active thread
+/// and any supplied numeric cutoff must match it exactly. This prevents a
+/// replacement thread's coincidentally small sequence numbers from satisfying
+/// a checkpoint chosen in the archived conversation.
+pub fn resolve_conversation_fork_checkpoint(
+    store: &Store,
+    agent_id: &str,
+    before_seq: Option<i64>,
+    checkpoint_event_id: Option<&str>,
+) -> Result<ConversationForkCheckpoint> {
+    let Some(event_id) = checkpoint_event_id else {
+        return Ok(ConversationForkCheckpoint {
+            before_seq,
+            thread_id: None,
+        });
+    };
+    anyhow::ensure!(
+        !event_id.is_empty() && event_id.len() <= 128,
+        "conversation checkpoint event id is invalid"
+    );
+    let event = store
+        .thread_conversation_event_scoped(agent_id, event_id)?
+        .ok_or_else(|| {
+            anyhow::anyhow!("selected conversation checkpoint is no longer available")
+        })?;
+    let resolved = event.seq + 1;
+    if before_seq.is_some_and(|requested| requested != resolved) {
+        anyhow::bail!("conversation checkpoint no longer matches the durable thread");
+    }
+    Ok(ConversationForkCheckpoint {
+        before_seq: Some(resolved),
+        thread_id: Some(event.thread_id),
+    })
+}
+
 /// Whether a durable checkpoint cutoff still represents the latest finished
 /// conversation boundary. Provider-native fork copies the provider's current
 /// latest position, so it is honest only for this case; older checkpoints use
@@ -179,9 +227,18 @@ pub fn exact_provider_fork_source_session(
     store: &Store,
     agent_id: &str,
     before_seq: Option<i64>,
+    checkpoint_event_id: Option<&str>,
     fork_capable: bool,
     live_session_id: Option<&str>,
 ) -> Result<Option<String>> {
+    if let Some(event_id) = checkpoint_event_id {
+        if store
+            .thread_conversation_event_scoped(agent_id, event_id)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+    }
     if !fork_capable
         || !conversation_checkpoint_is_latest(store, agent_id, before_seq)?
         || !conversation_has_finished_turn(store, agent_id)?
@@ -226,8 +283,9 @@ pub fn build_conversation_fork_seed(
     goal: &str,
     terminal_tail: Option<&str>,
     before_seq: Option<i64>,
+    thread_id: Option<&str>,
 ) -> Result<ConversationForkSeed> {
-    let data = store.thread_events_tail_before_scoped(agent_id, None, before_seq, 100)?;
+    let data = store.thread_events_tail_before_scoped(agent_id, thread_id, before_seq, 100)?;
     if before_seq.is_some()
         && !data
             .events
@@ -346,16 +404,126 @@ mod tests {
                 .append_thread_event("agent-fork", kind, "test", body, None, json!({}))
                 .unwrap();
         }
-        let seed =
-            build_conversation_fork_seed(&store, "agent-fork", "Agent", "continue", None, Some(3))
-                .unwrap();
+        let seed = build_conversation_fork_seed(
+            &store,
+            "agent-fork",
+            "Agent",
+            "continue",
+            None,
+            Some(3),
+            None,
+        )
+        .unwrap();
         assert!(seed.prompt.contains("Operator: first question"));
         assert!(seed.prompt.contains("Agent: first answer"));
         assert!(!seed.prompt.contains("later question"));
         store.clear_thread_events("agent-fork").unwrap();
-        let error =
-            build_conversation_fork_seed(&store, "agent-fork", "Agent", "continue", None, Some(3))
-                .unwrap_err();
+        let error = build_conversation_fork_seed(
+            &store,
+            "agent-fork",
+            "Agent",
+            "continue",
+            None,
+            Some(3),
+            None,
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("selected conversation checkpoint is no longer available"));
+    }
+
+    #[test]
+    fn checkpoint_event_identity_is_scoped_to_the_active_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".canvas")).unwrap();
+        let store = Store::open(&dir.path().join(".canvas")).unwrap();
+        store
+            .agent_spawned(
+                "agent-fork",
+                "Agent",
+                "bash",
+                ".canvas-worktrees/agent-fork",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .append_thread_event(
+                "agent-fork",
+                "operator_input",
+                "test",
+                "first question",
+                None,
+                json!({}),
+            )
+            .unwrap();
+        let checkpoint = store
+            .append_thread_event(
+                "agent-fork",
+                "model_message",
+                "test",
+                "first answer",
+                None,
+                json!({}),
+            )
+            .unwrap()
+            .expect("checkpoint event");
+
+        let resolved = resolve_conversation_fork_checkpoint(
+            &store,
+            "agent-fork",
+            Some(checkpoint.seq + 1),
+            Some(&checkpoint.event_id),
+        )
+        .unwrap();
+        assert_eq!(resolved.before_seq, Some(checkpoint.seq + 1));
+        assert_eq!(
+            resolved.thread_id.as_deref(),
+            Some(checkpoint.thread_id.as_str())
+        );
+        assert!(resolve_conversation_fork_checkpoint(
+            &store,
+            "agent-fork",
+            Some(checkpoint.seq + 2),
+            Some(&checkpoint.event_id),
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("no longer matches"));
+
+        store.fork_agent_thread("agent-fork").unwrap();
+        store
+            .append_thread_event(
+                "agent-fork",
+                "operator_input",
+                "test",
+                "replacement question",
+                None,
+                json!({}),
+            )
+            .unwrap();
+        let pinned_seed = build_conversation_fork_seed(
+            &store,
+            "agent-fork",
+            "Agent",
+            "continue",
+            None,
+            resolved.before_seq,
+            resolved.thread_id.as_deref(),
+        )
+        .unwrap();
+        assert!(pinned_seed.prompt.contains("first question"));
+        assert!(!pinned_seed.prompt.contains("replacement question"));
+        let error = resolve_conversation_fork_checkpoint(
+            &store,
+            "agent-fork",
+            Some(checkpoint.seq + 1),
+            Some(&checkpoint.event_id),
+        )
+        .unwrap_err();
         assert!(error
             .to_string()
             .contains("selected conversation checkpoint is no longer available"));
@@ -378,15 +546,20 @@ mod tests {
                 None,
             )
             .unwrap();
+        let mut latest_checkpoint = None;
         for (kind, body) in [
             ("operator_input", "first question"),
             ("model_message", "first answer"),
             ("operator_input", "later question"),
         ] {
-            store
+            let appended = store
                 .append_thread_event("agent-fork", kind, "test", body, None, json!({}))
                 .unwrap();
+            if body == "later question" {
+                latest_checkpoint = appended;
+            }
         }
+        let latest_checkpoint = latest_checkpoint.expect("latest checkpoint");
         store
             .set_agent_session(
                 "agent-fork",
@@ -404,6 +577,7 @@ mod tests {
                 &store,
                 "agent-fork",
                 None,
+                None,
                 true,
                 Some("provider-session")
             )
@@ -415,6 +589,7 @@ mod tests {
                 &store,
                 "agent-fork",
                 Some(3),
+                None,
                 true,
                 Some("provider-session")
             )
@@ -425,6 +600,19 @@ mod tests {
             exact_provider_fork_source_session(
                 &store,
                 "agent-fork",
+                Some(latest_checkpoint.seq + 1),
+                Some(&latest_checkpoint.event_id),
+                true,
+                Some("provider-session")
+            )
+            .unwrap(),
+            Some("provider-session".to_string())
+        );
+        assert_eq!(
+            exact_provider_fork_source_session(
+                &store,
+                "agent-fork",
+                None,
                 None,
                 false,
                 Some("provider-session")
@@ -437,8 +625,23 @@ mod tests {
                 &store,
                 "agent-fork",
                 None,
+                None,
                 true,
                 Some("other-session")
+            )
+            .unwrap(),
+            None
+        );
+
+        store.fork_agent_thread("agent-fork").unwrap();
+        assert_eq!(
+            exact_provider_fork_source_session(
+                &store,
+                "agent-fork",
+                Some(latest_checkpoint.seq + 1),
+                Some(&latest_checkpoint.event_id),
+                true,
+                Some("provider-session")
             )
             .unwrap(),
             None

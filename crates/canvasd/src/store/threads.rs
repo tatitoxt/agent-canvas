@@ -726,6 +726,29 @@ impl Store {
         .map_err(Into::into)
     }
 
+    /// Resolve a durable operator/model event in the agent's active thread.
+    /// Fork checkpoints use the event identity rather than a bare sequence so
+    /// a fresh replacement thread cannot coincidentally satisfy an old cutoff.
+    pub fn thread_conversation_event_scoped(
+        &self,
+        agent_id: &str,
+        event_id: &str,
+    ) -> Result<Option<ThreadEvent>> {
+        let Some(thread) = self.agent_thread(agent_id)? else {
+            return Ok(None);
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!(
+                "SELECT {EVENT_COLUMNS} FROM thread_events WHERE thread_id = ?1 AND event_id = ?2 AND kind IN ('operator_input', 'model_message')"
+            ),
+            params![thread.thread_id, event_id],
+            event_from_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
     /// Page one explicit thread, including archived bifurcation origins.
     pub fn thread_events_for_thread(
         &self,

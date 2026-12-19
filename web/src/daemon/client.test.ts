@@ -953,8 +953,8 @@ describe("CanvasClient git ship", () => {
   });
 
   it("sends a correlated conversation fork request and resolves its matching result", async () => {
-    const { client, socket } = createClient(["conversation_fork", "conversation_fork_before_seq"]);
-    const forked = client.forkConversation("agent-a", "continue carefully", true, 7);
+    const { client, socket } = createClient(["conversation_fork", "conversation_fork_before_seq", "conversation_fork_checkpoint_event"]);
+    const forked = client.forkConversation("agent-a", "continue carefully", true, 7, "event-checkpoint");
     const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id?: string };
     expect(request).toMatchObject({
       cmd: "fork_conversation",
@@ -962,6 +962,7 @@ describe("CanvasClient git ship", () => {
       goal: "continue carefully",
       include_terminal: true,
       before_seq: 7,
+      checkpoint_event_id: "event-checkpoint",
     });
     expect(request.request_id).toBeTruthy();
 
@@ -979,6 +980,14 @@ describe("CanvasClient git ship", () => {
     } as MessageEvent);
 
     await expect(forked).resolves.toMatchObject({ success: true, forked_agent_id: "agent-b", fork_mode: "provider_exact" });
+  });
+
+  it("omits checkpoint event identity when an older daemon only supports numeric cutoffs", async () => {
+    const { client, socket } = createClient(["conversation_fork", "conversation_fork_before_seq"]);
+    void client.forkConversation("agent-a", "continue carefully", true, 7, "event-checkpoint");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { checkpoint_event_id?: string };
+    expect(request).toMatchObject({ before_seq: 7 });
+    expect(request.checkpoint_event_id).toBeUndefined();
   });
 
   it("rejects conversation fork before sending when the daemon does not advertise it", async () => {

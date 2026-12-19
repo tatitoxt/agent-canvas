@@ -194,10 +194,10 @@ export function ReviewPanel() {
       if (forkedId) setReviewAgent(forkedId);
     });
   }, [selectedId, forkPending, forkOutput, setReviewAgent]);
-  const forkSelectedConversation = useCallback((goal: string, includeTerminal: boolean, beforeSeq?: number) => {
+  const forkSelectedConversation = useCallback((goal: string, includeTerminal: boolean, beforeSeq?: number, checkpointEventId?: string) => {
     if (!selectedId || forkPending) return;
     setConversationForkOpen(false);
-    void forkConversation(selectedId, goal, includeTerminal, beforeSeq).then((forkedId) => {
+    void forkConversation(selectedId, goal, includeTerminal, beforeSeq, checkpointEventId).then((forkedId) => {
       if (forkedId) setReviewAgent(forkedId);
     });
   }, [selectedId, forkPending, forkConversation, setReviewAgent]);

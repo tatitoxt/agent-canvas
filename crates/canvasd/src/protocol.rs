@@ -420,6 +420,12 @@ pub enum ClientMsg {
         /// compatibility behavior for older clients.
         #[serde(default)]
         before_seq: Option<i64>,
+        /// Optional durable event identity for the selected checkpoint. When
+        /// present it is authoritative and must still exist in the active
+        /// thread, preventing a replacement thread from satisfying a stale
+        /// numeric cutoff by coincidence.
+        #[serde(default)]
+        checkpoint_event_id: Option<String>,
         #[serde(default)]
         request_id: Option<String>,
     },
