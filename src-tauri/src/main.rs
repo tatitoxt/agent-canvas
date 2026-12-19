@@ -2299,6 +2299,7 @@ fn fork_conversation(
     goal: Option<String>,
     include_terminal: Option<bool>,
     before_seq: Option<i64>,
+    checkpoint_event_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let failure = |message: String| {
         Ok(serde_json::json!({
@@ -2331,6 +2332,15 @@ fn fork_conversation(
     ) else {
         return failure("no worktree for agent".to_string());
     };
+    let checkpoint = match canvasd::conversation_fork::resolve_conversation_fork_checkpoint(
+        &state.store,
+        &agent_id,
+        before_seq,
+        checkpoint_event_id.as_deref(),
+    ) {
+        Ok(checkpoint) => checkpoint,
+        Err(error) => return failure(error.to_string()),
+    };
     let terminal_tail = if include_terminal.unwrap_or(false) {
         state
             .orchestrator
@@ -2348,7 +2358,8 @@ fn fork_conversation(
         &source_name,
         goal.as_deref().unwrap_or(""),
         terminal_tail.as_deref(),
-        before_seq,
+        checkpoint.before_seq,
+        checkpoint.thread_id.as_deref(),
     ) {
         Ok(seed) => seed,
         Err(error) => return failure(error.to_string()),
@@ -2361,7 +2372,8 @@ fn fork_conversation(
         match canvasd::conversation_fork::exact_provider_fork_source_session(
             &state.store,
             &agent_id,
-            before_seq,
+            checkpoint.before_seq,
+            checkpoint_event_id.as_deref(),
             state.orchestrator.agents.acp_fork_capable(&agent_id),
             state
                 .orchestrator

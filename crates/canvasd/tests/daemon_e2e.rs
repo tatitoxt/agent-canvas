@@ -6023,12 +6023,15 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
         .find(|m| m["type"] == "snapshot")
         .expect("snapshot");
     assert!(
-        snapshot["features"]
-            .as_array()
-            .is_some_and(|features| features
+        snapshot["features"].as_array().is_some_and(|features| {
+            features
                 .iter()
-                .any(|feature| feature == "conversation_fork_before_seq")),
-        "checkpointed conversation fork feature missing: {snapshot:?}"
+                .any(|feature| feature == "conversation_fork_before_seq")
+                && features
+                    .iter()
+                    .any(|feature| feature == "conversation_fork_checkpoint_event")
+        }),
+        "checkpointed conversation fork features missing: {snapshot:?}"
     );
     let canvas_id = snapshot["canvas_id"].as_str().unwrap().to_string();
     let agent_id = spawn_control_agent(&mut ws, "fork-source", &command).await;
@@ -6072,14 +6075,19 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
             .any(|event| event["kind"] == "operator_input"),
         "source operator input missing before fork: {source_events:?}"
     );
-    let first_model_seq = source_events
+    let first_model_event = source_events
         .iter()
         .find(|event| {
             event["kind"] == "model_message"
                 && event["body"] == "fixture reply: original durable question"
         })
-        .and_then(|event| event["seq"].as_i64())
+        .expect("first model event");
+    let first_model_seq = first_model_event["seq"]
+        .as_i64()
         .expect("first model event sequence");
+    let first_model_event_id = first_model_event["event_id"]
+        .as_str()
+        .expect("first model event id");
 
     let second_data =
         base64::engine::general_purpose::STANDARD.encode("later durable question".as_bytes());
@@ -6112,7 +6120,7 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
         json!({
             "cmd":"fork_conversation", "request_id":"conversation-fork-1",
             "agent_id":agent_id, "goal":"continue the alternative", "include_terminal":false,
-            "before_seq":first_model_seq + 1
+            "before_seq":first_model_seq + 1, "checkpoint_event_id":first_model_event_id
         })
         .to_string()
         .into(),
@@ -6214,6 +6222,70 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
                 .is_some_and(|body| body.contains("Operator goal: continue the alternative"))
         }),
         "fork seed leaked into the original thread: {source_after_events:?}"
+    );
+
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive", "agent_id":agent_id, "action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let exited = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        exited.iter().any(|m| m["type"] == "status"),
+        "source agent did not exit before fresh session: {exited:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"fresh_agent_session", "agent_id":agent_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let fresh = collect_until(&mut ws, Duration::from_secs(8), |m| {
+        m["type"] == "spawned" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        fresh.iter().any(|m| m["type"] == "spawned"),
+        "fresh replacement session did not spawn: {fresh:?}"
+    );
+    ws.send(Message::Text(
+        json!({
+            "cmd":"fork_conversation", "request_id":"conversation-fork-replaced-thread",
+            "agent_id":agent_id, "goal":"continue the alternative", "include_terminal":false,
+            "before_seq":first_model_seq + 1, "checkpoint_event_id":first_model_event_id
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let replaced_messages = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "fork_conversation_result"
+            && m["request_id"] == "conversation-fork-replaced-thread"
+    })
+    .await;
+    let replaced = replaced_messages
+        .iter()
+        .find(|m| m["type"] == "fork_conversation_result")
+        .unwrap_or_else(|| {
+            panic!("replaced-thread checkpoint fork result missing: {replaced_messages:?}")
+        });
+    assert_eq!(
+        replaced["success"], false,
+        "checkpoint from the replaced thread unexpectedly forked: {replaced:?}"
+    );
+    assert!(
+        replaced["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("selected conversation checkpoint is no longer available"),
+        "unexpected replaced-thread checkpoint error: {replaced:?}"
     );
 
     ws.send(Message::Text(
@@ -6320,17 +6392,22 @@ async fn conversation_fork_uses_capability_gated_exact_provider_fork_at_latest_t
         },
     )
     .await;
-    let checkpoint_seq = source_events
+    let checkpoint_event = source_events
         .iter()
         .find(|event| event["kind"] == "model_message")
-        .and_then(|event| event["seq"].as_i64())
+        .expect("finished checkpoint event");
+    let checkpoint_seq = checkpoint_event["seq"]
+        .as_i64()
         .expect("finished checkpoint sequence");
+    let checkpoint_event_id = checkpoint_event["event_id"]
+        .as_str()
+        .expect("finished checkpoint event id");
 
     ws.send(Message::Text(
         json!({
             "cmd":"fork_conversation", "request_id":"exact-conversation-fork",
             "agent_id":agent_id, "goal":"continue exactly", "include_terminal":false,
-            "before_seq":checkpoint_seq + 1
+            "before_seq":checkpoint_seq + 1, "checkpoint_event_id":checkpoint_event_id
         })
         .to_string()
         .into(),

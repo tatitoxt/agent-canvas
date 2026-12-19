@@ -818,8 +818,8 @@ export class TauriCanvasClient {
     return { ...result, agent_id: agentId, request_id: null };
   }
 
-  async forkConversation(agentId: string, goal: string, includeTerminal: boolean, beforeSeq?: number): Promise<ForkConversationResult> {
-    const result = await invoke<Omit<ForkConversationResult, "agent_id" | "request_id">>("fork_conversation", { agentId, goal, includeTerminal, beforeSeq: beforeSeq ?? null });
+  async forkConversation(agentId: string, goal: string, includeTerminal: boolean, beforeSeq?: number, checkpointEventId?: string): Promise<ForkConversationResult> {
+    const result = await invoke<Omit<ForkConversationResult, "agent_id" | "request_id">>("fork_conversation", { agentId, goal, includeTerminal, beforeSeq: beforeSeq ?? null, checkpointEventId: checkpointEventId ?? null });
     return { ...result, agent_id: agentId, request_id: null };
   }
 

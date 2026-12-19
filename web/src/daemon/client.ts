@@ -668,6 +668,7 @@ export class CanvasClient {
   private supportsForkOutput = false;
   private supportsConversationFork = false;
   private supportsConversationForkBeforeSeq = false;
+  private supportsConversationForkCheckpointEvent = false;
   private supportsPlanTaskLaunch = false;
   private supportsBotAtomicLaunch = false;
   private supportsAllBoardBotRuns = false;
@@ -788,6 +789,7 @@ export class CanvasClient {
           this.supportsForkOutput = msg.features?.includes("fork_output") ?? false;
           this.supportsConversationFork = msg.features?.includes("conversation_fork") ?? false;
           this.supportsConversationForkBeforeSeq = msg.features?.includes("conversation_fork_before_seq") ?? false;
+          this.supportsConversationForkCheckpointEvent = msg.features?.includes("conversation_fork_checkpoint_event") ?? false;
           this.supportsPlanTaskLaunch = msg.features?.includes("plan_task_launch") ?? false;
           this.supportsAgentThreads = msg.features?.includes("agent_threads") ?? false;
           this.supportsAgentThreadLive = msg.features?.includes("agent_thread_live") ?? false;
@@ -1773,9 +1775,10 @@ export class CanvasClient {
     });
   }
 
-  forkConversation(agentId: string, goal: string, includeTerminal: boolean, beforeSeq?: number): Promise<ForkConversationResult> {
+  forkConversation(agentId: string, goal: string, includeTerminal: boolean, beforeSeq?: number, checkpointEventId?: string): Promise<ForkConversationResult> {
     if (!this.supportsConversationFork) return Promise.reject(new Error("This Canvas daemon does not support conversation fork yet; restart it before forking."));
     if (beforeSeq !== undefined && !this.supportsConversationForkBeforeSeq) return Promise.reject(new Error("This Canvas daemon cannot pin a conversation checkpoint; restart it before forking from a checkpoint."));
+    if (checkpointEventId !== undefined && !this.supportsConversationForkCheckpointEvent) return Promise.reject(new Error("This Canvas daemon cannot verify the durable conversation checkpoint; restart it before forking from a checkpoint."));
     if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; conversation fork was not sent."));
     const requestId = globalThis.crypto?.randomUUID?.() ?? `fork-conversation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     return new Promise((resolve, reject) => {
@@ -1784,7 +1787,8 @@ export class CanvasClient {
         reject(new Error("Timed out waiting for conversation fork; check the worktree before retrying."));
       }, 30_000);
       this.pendingForkConversations.set(requestId, { resolve, reject, timeout });
-      if (!this.send({ cmd: "fork_conversation", agent_id: agentId, goal, include_terminal: includeTerminal, ...(beforeSeq !== undefined ? { before_seq: beforeSeq } : {}), request_id: requestId }, false)) {
+      const checkpointEvent = checkpointEventId && this.supportsConversationForkCheckpointEvent ? { checkpoint_event_id: checkpointEventId } : {};
+      if (!this.send({ cmd: "fork_conversation", agent_id: agentId, goal, include_terminal: includeTerminal, ...(beforeSeq !== undefined ? { before_seq: beforeSeq } : {}), ...checkpointEvent, request_id: requestId }, false)) {
         clearTimeout(timeout);
         this.pendingForkConversations.delete(requestId);
         reject(new Error("Canvas is offline; conversation fork was not sent."));

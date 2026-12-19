@@ -735,6 +735,7 @@ fn snapshot_features() -> Vec<String> {
         "fork_output".to_string(),
         "conversation_fork".to_string(),
         "conversation_fork_before_seq".to_string(),
+        "conversation_fork_checkpoint_event".to_string(),
         "bot_atomic_launch".to_string(),
         "bot_run_review_cancel".to_string(),
         "bot_runs_all_boards".to_string(),

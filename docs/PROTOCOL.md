@@ -433,12 +433,19 @@ immutable SQLite sequence cutoff: only events with `seq` lower than that bound
 may seed the fork. Current clients pin the operator-selected finished-turn
 checkpoint (or, for PTY threads without authoritative model output, an
 operator-input boundary) before submit, so later source-thread activity cannot
-silently enter a seeded fork. If an explicit cutoff no longer contains any
+silently enter a seeded fork. When the daemon advertises
+`conversation_fork_checkpoint_event`, current clients also send
+`checkpoint_event_id` for the selected durable operator/model row. That event
+identity is authoritative: it must still exist in the active thread and must
+match `before_seq`, so a fresh replacement thread cannot coincidentally satisfy
+an old numeric checkpoint. If an explicit cutoff no longer contains any
 seedable operator/model event (for example after the source thread is cleared
 or replaced), the fork fails closed instead of inventing an empty checkpointed
-seed. Older clients may omit `before_seq` and keep the latest-tail behavior;
-older daemons do not advertise checkpoint pinning and clients must not present
-a selected checkpoint as authoritative there.
+seed. Older clients may omit `before_seq`/`checkpoint_event_id` and keep the
+latest-tail or numeric-cutoff behavior; older daemons do not advertise
+checkpoint pinning. A client that has a selected durable checkpoint must not
+silently fall back to the weaker numeric-only request there; it should reject
+locally and ask the operator to restart the daemon.
 
 ### Kanban notes, vault, memory, artifacts
 
