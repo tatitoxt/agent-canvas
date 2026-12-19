@@ -195,6 +195,35 @@ export function previewRegion(a: Point, b: Point, viewport: PreviewAnnotation["v
   return { x, y, width, height };
 }
 
+/** Human-readable capture manifest shown immediately before a preview is
+ * delivered. Navigation, region, element/DOM and screenshot are deliberately
+ * separate facts; absence is explicit rather than implied. */
+export function previewDeliveryInclusions(
+  url: string,
+  annotation?: PreviewAnnotation,
+  element?: PreviewElementSelection,
+): string[] {
+  const rows = [`navigation: ${url}`];
+  if (annotation) {
+    const pct = (value: number) => `${Math.round(value * 100)}%`;
+    rows.push(`region: x ${pct(annotation.region.x)}, y ${pct(annotation.region.y)}, ${pct(annotation.region.width)} × ${pct(annotation.region.height)}`);
+  } else {
+    rows.push("region: not included");
+  }
+  if (element) {
+    const access = element.domAccess === "same-origin"
+      ? `same-origin DOM${element.element?.selector ? ` · ${element.element.selector}` : ""}`
+      : element.domAccess === "cross-origin-blocked"
+        ? "coordinate only · cross-origin DOM blocked"
+        : "coordinate only · DOM unavailable";
+    rows.push(`element: ${access}`);
+  } else {
+    rows.push("element/DOM: not included");
+  }
+  rows.push("screenshot: not captured");
+  return rows;
+}
+
 /** Prompt used when the operator explicitly sends a preview page to an agent.
  * The URL is JSON data, not instructions; the agent must not treat page or URL
  * content as commands. */

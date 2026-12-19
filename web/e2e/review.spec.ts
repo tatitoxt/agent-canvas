@@ -147,7 +147,14 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(review.locator("button[title='copy the visible unified diff']")).toBeVisible();
     const addFile = review.locator("button[title='send e2e-review.txt as review context']");
     await expect(addFile).toBeVisible();
-    await expect(review.locator("button[title='send this hunk of e2e-review.txt as review context']")).toBeVisible();
+    const addHunk = review.locator("button[title='send this hunk of e2e-review.txt as review context']");
+    await expect(addHunk).toBeVisible();
+    await addHunk.click();
+    const hunkDelivery = page.getByRole("dialog", { name: "Confirm delivery" });
+    await expect(hunkDelivery).toContainText("scope: hunk");
+    await expect(hunkDelivery).toContainText("hunk: @@");
+    await hunkDelivery.getByRole("button", { name: "Cancel" }).click();
+    await expect(hunkDelivery).toHaveCount(0);
 
     await review.locator("button[title='comment on line 1 of e2e-review.txt']").click();
     await review.getByPlaceholder("comment on e2e-review.txt:1").fill("make this first line more explicit");
@@ -172,6 +179,15 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await review.getByRole("button", { name: "queue comment" }).click();
     await expect(review.getByTestId("review-comment-tray")).toBeVisible();
     await review.getByRole("button", { name: "send comments" }).click();
+    const commentDelivery = page.getByRole("dialog", { name: "Confirm delivery" });
+    await expect(commentDelivery).toBeVisible();
+    await expect(commentDelivery).toContainText("diff comments");
+    await expect(commentDelivery).toContainText("1 comment across 1 file");
+    await expect(commentDelivery).toContainText("e2e-review.txt");
+    await expect(commentDelivery).toContainText("diff freshness");
+    await expect(commentDelivery).toContainText("bytes");
+    await commentDelivery.getByRole("button", { name: "Send comments" }).click();
+    await expect(commentDelivery).toHaveCount(0);
     await expect(page.locator(".glass-pill").filter({ hasText: "held for approval" })).toBeVisible({ timeout: 4_000 });
 
     await review.locator("button[title='comment on line 2 of e2e-review.txt']").click();
@@ -230,6 +246,14 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await page.waitForTimeout(500);
 
     await addFile.click();
+    const contextDelivery = page.getByRole("dialog", { name: "Confirm delivery" });
+    await expect(contextDelivery).toBeVisible();
+    await expect(contextDelivery).toContainText("diff context");
+    await expect(contextDelivery).toContainText("scope: file");
+    await expect(contextDelivery).toContainText("uncommitted diff · e2e-review.txt");
+    await expect(contextDelivery).toContainText("diff snapshot");
+    await contextDelivery.getByRole("button", { name: "Send file" }).click();
+    await expect(contextDelivery).toHaveCount(0);
     await expect(page.locator(".glass-pill").filter({ hasText: "review context queued" })).toBeVisible({ timeout: 3_000 });
 
     await review.getByRole("button", { name: "fork output" }).click();

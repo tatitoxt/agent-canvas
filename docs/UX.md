@@ -94,6 +94,15 @@ palette).
 
 ## Rules
 
+- **Review deliveries are confirmed, not fire-and-forget.** Preview pages,
+  diff context/comments, saved notes and artifacts must show recipient,
+  origin, exact payload size and included attachments/context before
+  delivery. Their send receipts use one shared status vocabulary. Web-preview
+  context keeps navigation, region, element/DOM capture and screenshot as
+  separate facts; screenshots are sent only when captured from content the
+  operator authorized in a controlled browser. Plain iframe previews do not
+  silently capture screenshots or cross-origin DOM content.
+
 - **Bubbles, not bars.** Chrome groups live in small floating
   `glass`/`glass-pill` bubbles (radius 9–14, radius 999 for round pills)
   pinned to edges — never a full-width strip.

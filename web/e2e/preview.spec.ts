@@ -60,12 +60,12 @@ async function spawnPreviewAgent(port: number, token: string, name: string, url:
   return spawned.agent_id!;
 }
 
-test("agent localhost output opens a preview that can be sent back for review", async ({ page }) => {
-  const { port, token } = await boot(page);
+test("agent localhost output opens a preview that can be sent back for review", async ({ page }, info) => {
+  const { port, token, repo } = await boot(page);
   const name = `preview-e2e-${Date.now()}`;
   const previewPort = 5700 + (Date.now() % 500);
   const url = `http://localhost:${previewPort}/`;
-  await spawnPreviewAgent(port, token, name, url);
+  const agentId = await spawnPreviewAgent(port, token, name, url);
 
   const agent = page.locator(".agent-card").filter({ hasText: name });
   await expect(agent).toBeVisible({ timeout: 10_000 });
@@ -85,6 +85,32 @@ test("agent localhost output opens a preview that can be sent back for review", 
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("menuitem")).toHaveCount(1);
   await menu.getByRole("menuitem", { name: new RegExp(name) }).evaluate((element: HTMLButtonElement) => element.click());
+  const delivery = page.getByRole("dialog", { name: "Confirm delivery" });
+  await expect(delivery).toBeVisible();
+  await expect(delivery).toContainText("web preview");
+  await expect(delivery).toContainText(name);
+  await expect(delivery).toContainText(url);
+  await expect(delivery).toContainText("bytes");
+  await expect(delivery).toContainText("navigation:");
+  await expect(delivery).toContainText("region: not included");
+  await expect(delivery).toContainText("element/DOM: not included");
+  await expect(delivery).toContainText("screenshot: not captured");
+  await expect(delivery.getByTestId("delivery-payload-preview")).toContainText("Review this web preview");
+  await delivery.screenshot({ path: info.outputPath("delivery-confirm.png") });
+  await delivery.getByRole("button", { name: "Cancel" }).click();
+  await expect(delivery).toHaveCount(0);
+  const previewInputCount = () => Number(execFileSync("python3", ["-c", `
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    print(db.execute("SELECT COUNT(*) FROM thread_events te JOIN agent_threads at ON at.thread_id=te.thread_id WHERE at.agent_id=? AND te.kind='operator_input' AND te.body LIKE '%Review this web preview%'",(sys.argv[2],)).fetchone()[0])
+`, resolve(repo, ".canvas", "board.db"), agentId]).toString().trim());
+  expect(previewInputCount()).toBe(0);
+  await web.getByRole("button", { name: "send page to agent" }).evaluate((element: HTMLButtonElement) => element.click());
+  await menu.getByRole("menuitem", { name: new RegExp(name) }).evaluate((element: HTMLButtonElement) => element.click());
+  await expect(delivery).toBeVisible();
+  await delivery.getByRole("button", { name: "Send preview" }).click();
+  await expect(delivery).toHaveCount(0);
+  await expect.poll(previewInputCount, { timeout: 5_000 }).toBe(1);
   await expect(page.locator(".glass-pill").filter({ hasText: `preview queued for ${name}` }).last()).toBeVisible({ timeout: 5_000 });
 
   await agent.locator("[title='Open terminal']").evaluate((element: HTMLButtonElement) => element.click());
@@ -146,6 +172,9 @@ test("annotate a scrolled localhost preview, cancel replacement, send and clear"
     await web.screenshot({ path: info.outputPath("region.png") });
     await web.getByTitle("send page to agent").click();
     await web.getByRole("menuitem", { name: new RegExp(name) }).click();
+    const delivery = page.getByRole("dialog", { name: "Confirm delivery" });
+    await expect(delivery).toContainText("region: x");
+    await delivery.getByRole("button", { name: "Send preview" }).click();
     await web.getByRole("button", { name: "Clear", exact: true }).click();
     await expect(region).toHaveCount(0);
     await agent.locator("[title='Open terminal']").evaluate((el: HTMLButtonElement) => el.click());
@@ -192,6 +221,9 @@ test("grab a cross-origin preview element with explicit coordinate-only fallback
     await expect(web.getByText(/Grabbed point.*Inspect the save button/)).toBeVisible();
     await web.getByTitle("send page to agent").click();
     await web.getByRole("menuitem", { name: new RegExp(name) }).click();
+    const delivery = page.getByRole("dialog", { name: "Confirm delivery" });
+    await expect(delivery).toContainText("coordinate only · cross-origin DOM blocked");
+    await delivery.getByRole("button", { name: "Send preview" }).click();
     await agent.locator("[title='Open terminal']").evaluate((el: HTMLButtonElement) => el.click());
     const rows = page.locator(".terminal-drawer .xterm-rows").first();
     await expect(rows).toContainText('"domAccess":"cross-origin-blocked"', { timeout: 8_000 });
@@ -227,6 +259,9 @@ test("grab a same-origin preview element with structured DOM context", async ({ 
   await web.getByRole("button", { name: "Save", exact: true }).click();
   await web.getByTitle("send page to agent").click();
   await web.getByRole("menuitem", { name: new RegExp(name) }).click();
+  const delivery = page.getByRole("dialog", { name: "Confirm delivery" });
+  await expect(delivery).toContainText("same-origin DOM");
+  await delivery.getByRole("button", { name: "Send preview" }).click();
   await agent.locator("[title='Open terminal']").evaluate((el: HTMLButtonElement) => el.click());
   const rows = page.locator(".terminal-drawer .xterm-rows").first();
   await expect(rows).toContainText('"domAccess":"same-origin"', { timeout: 8_000 });
@@ -271,6 +306,8 @@ for (const kind of ["note", "artifact"] as const) {
     await expect(send).toBeDisabled();
     await expect(dialog.locator("pre")).toHaveText(body);
     await expect(dialog.locator("h3")).toContainText(title);
+    await expect(dialog).toContainText(`Included: ${kind} excerpt`);
+    await expect(dialog).toContainText("no screenshot or other attachments");
     await dialog.getByRole("combobox").selectOption({ index: 1 });
     await expect(dialog.locator("option:checked")).toContainText(name);
     await dialog.screenshot({ path: info.outputPath("document.png") });

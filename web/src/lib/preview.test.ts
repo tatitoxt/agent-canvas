@@ -1,5 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { previewRegion, buildPreviewPrompt, detectPreviewUrl, inspectPreviewElement, type PreviewElementSelection } from "./preview";
+import { previewRegion, buildPreviewPrompt, detectPreviewUrl, inspectPreviewElement, previewDeliveryInclusions, type PreviewElementSelection } from "./preview";
+
+describe("previewDeliveryInclusions", () => {
+  it("separates navigation, region, DOM and screenshot capture facts", () => {
+    const rows = previewDeliveryInclusions("http://localhost:3000/", {
+      region: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 },
+      viewport: { width: 500, height: 400 },
+      comment: "check",
+    });
+    expect(rows).toEqual([
+      "navigation: http://localhost:3000/",
+      "region: x 10%, y 20%, 30% × 40%",
+      "element/DOM: not included",
+      "screenshot: not captured",
+    ]);
+  });
+
+  it("states cross-origin element captures as coordinate-only", () => {
+    const rows = previewDeliveryInclusions("http://localhost:3000/", undefined, {
+      point: { x: 0.5, y: 0.5 }, viewport: { width: 500, height: 400 }, comment: "", domAccess: "cross-origin-blocked",
+    });
+    expect(rows[2]).toBe("element: coordinate only · cross-origin DOM blocked");
+  });
+});
 
 describe("preview URL detection", () => {
   it("finds the newest loopback URL in dev-server output", () => {
