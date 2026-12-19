@@ -20,10 +20,10 @@ export function MemoryPanel() {
   return (
     <div style={{ ...panelRoot, padding: "12px 10px", gap: 8 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "0 4px" }}>
-        <select value={scope} onChange={(e) => setScope(e.target.value)} style={selectStyle} aria-label="Memory scope">
+        <select value={scope} onChange={(e) => setScope(e.target.value)} style={{ ...selectStyle, flex: "1 1 0", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }} aria-label="Memory scope">
           {scopes.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
-        <div style={{ display: "flex", gap: 4, marginLeft: "auto" }}>
+        <div style={{ display: "flex", gap: 4, marginLeft: "auto", flexShrink: 0 }}>
           {(["cards", "file"] as const).map((value) => (
             <button key={value} className="cv-mini-btn" aria-pressed={tab === value} onClick={() => setTab(value)} style={{ color: tab === value ? "var(--cv-accent)" : "var(--cv-ink-dim)" }}>
               {value === "cards" ? "cards" : "memory.md"}
@@ -45,22 +45,27 @@ function MemoryFilePanel({ scope }: { scope: string }) {
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
   const draftRef = useRef(draft);
+  const dirtyRef = useRef(false);
   draftRef.current = draft;
+  const loaded = Object.prototype.hasOwnProperty.call(memories, scope);
   useEffect(() => { memoryRead(scope); }, [scope, memoryRead]);
-  useEffect(() => { if (!dirty) setDraft(memories[scope] ?? ""); }, [memories, scope, dirty]);
+  useEffect(() => { if (!dirtyRef.current) setDraft(memories[scope] ?? ""); }, [memories, scope]);
   return (
     <>
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, alignItems: "center" }}>
         <span role="status" style={{ color: status.startsWith("not") ? "var(--cv-blocked)" : "var(--cv-ink-dim)", fontSize: "var(--cv-text-xxs)" }}>{status}</span>
-        <button className="cv-mini-btn" disabled={!dirty || saving} onClick={async () => {
+        <button className="cv-mini-btn" disabled={!loaded || !dirty || saving} onClick={async () => {
           const text = draft;
           setSaving(true); setStatus("saving…");
           const saved = await memoryWrite(scope, text);
-          if (saved && draftRef.current === text) setDirty(false);
+          if (saved && draftRef.current === text) {
+            dirtyRef.current = false;
+            setDirty(false);
+          }
           setStatus(saved ? "saved" : "not saved — retry"); setSaving(false);
         }}>{saving ? "saving…" : "save"}</button>
       </div>
-      <textarea value={draft} onChange={(e) => { setDraft(e.target.value); setDirty(true); setStatus(""); }} placeholder="Shared project notes injected as CANVAS_MEMORY when an agent starts." spellCheck={false} style={{ ...textareaStyle, flex: 1, minHeight: 120 }} />
+      <textarea value={draft} disabled={!loaded} onChange={(e) => { dirtyRef.current = true; setDraft(e.target.value); setDirty(true); setStatus(""); }} placeholder={loaded ? "Shared project notes injected as CANVAS_MEMORY when an agent starts." : "Loading project memory…"} spellCheck={false} style={{ ...textareaStyle, flex: 1, minHeight: 120 }} />
       <div style={hintStyle}>Agents started in this repo receive this file as CANVAS_MEMORY.</div>
     </>
   );

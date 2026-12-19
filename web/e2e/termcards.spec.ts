@@ -1595,7 +1595,7 @@ test("PTY resize made while disconnected is replayed after reconnect", async ({ 
     await terminal.click();
     await page.keyboard.type(`printf '${label}:'; stty size`);
     await page.keyboard.press("Enter");
-    await expect(rows).toContainText(`${label}:`, { timeout: 8_000 });
+    await expect(rows).toContainText(new RegExp(`${label}:\\d+\\s+\\d+`), { timeout: 8_000 });
     const text = await rows.innerText();
     const match = text.match(new RegExp(`${label}:(\\d+)\\s+(\\d+)`));
     if (!match) throw new Error(`Could not read PTY size from terminal output: ${text}`);
