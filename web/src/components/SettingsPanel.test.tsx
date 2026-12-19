@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsPanel } from "./SettingsPanel";
+import { useBoard } from "../store/board";
 
 const desktop = vi.hoisted(() => ({
   isTauri: vi.fn(() => true),
@@ -78,6 +79,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  useBoard.setState({ settingsSectionRequest: null });
   host.remove();
   vi.unstubAllGlobals();
 });
@@ -269,6 +271,19 @@ it("does not claim a desktop diagnostics save when the dialog is canceled", asyn
   expect(desktop.invoke).not.toHaveBeenCalledWith("write_diagnostics_report", expect.anything());
   expect(host.textContent).toContain("Diagnostics export canceled.");
   expect(host.textContent).not.toContain("Downloaded diagnostics");
+});
+
+it("opens a requested settings section directly and clears stale search filtering", async () => {
+  await renderSettings();
+  await fillSearch("theme");
+  expect(button("Appearance")?.getAttribute("aria-selected")).toBe("true");
+  await act(async () => {
+    useBoard.getState().requestSettingsSection("mobile");
+    await vi.dynamicImportSettled();
+  });
+  expect(button("Mobile")?.getAttribute("aria-selected")).toBe("true");
+  expect(host.querySelector<HTMLInputElement>("input[aria-label='Search settings']")?.value).toBe("");
+  expect(host.textContent).toContain("Phone triage");
 });
 
 it("finds sections by exact control names and clears stale controls for unmatched searches", async () => {

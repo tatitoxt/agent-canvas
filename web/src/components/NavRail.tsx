@@ -323,7 +323,6 @@ function ExtrasBubble({ side, onSelect }: { side: "left" | "right"; onSelect: (k
           {[
             ["explorer", "Code Editor", "open this repo in the canvas explorer"],
             ["vault", "Obsidian vault", "open vault panel"],
-            ["thread", "Discord bridge", "chat relay — soon"],
             ["workflow-run", "GitHub Actions", "recent workflow runs"],
           ].map(([icon, label, hint]) => (
             <button
@@ -342,9 +341,6 @@ function ExtrasBubble({ side, onSelect }: { side: "left" | "right"; onSelect: (k
             >
               <Icon name={icon as string} size={14} color="var(--cv-ink-dim)" />
               <span style={{ flex: 1 }}>{label}</span>
-              {hint.includes("soon") && (
-                <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>soon</span>
-              )}
             </button>
           ))}
         </div>

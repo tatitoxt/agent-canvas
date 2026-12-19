@@ -451,6 +451,7 @@ export function SettingsPanel() {
   const [localDataPath, setLocalDataPath] = useState<string | null>(null);
   const inDesktopApp = isTauri();
   const [activeSection, setActiveSection] = useState<SettingsSectionKey>("appearance");
+  const requestedSettingsSection = useBoard((s) => s.settingsSectionRequest);
   const [settingsQuery, setSettingsQuery] = useState("");
   const normalizedSettingsQuery = settingsQuery.trim().toLowerCase();
   const visibleSettingsSections = useMemo(() => {
@@ -461,6 +462,13 @@ export function SettingsPanel() {
   const hasVisibleSettingsSections = visibleSettingsSections.length > 0;
   const settingsInstanceId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const settingsContentRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!requestedSettingsSection) return;
+    if (!SETTINGS_SECTIONS.some((section) => section.key === requestedSettingsSection.section)) return;
+    setSettingsQuery("");
+    setActiveSection(requestedSettingsSection.section as SettingsSectionKey);
+  }, [requestedSettingsSection]);
 
   useEffect(() => {
     if (!inDesktopApp) return;
