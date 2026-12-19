@@ -742,6 +742,10 @@ mod tests {
         path
     }
 
+    fn python_command(path: &Path) -> String {
+        format!("python3 {}", path.to_string_lossy())
+    }
+
     fn prompt_agent(dir: &Path) -> PathBuf {
         write_agent(
             dir,
@@ -1036,8 +1040,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let agent = prompt_agent(dir.path());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let runtime =
-            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+        let runtime = AcpRuntime::start(config(python_command(&agent), dir.path()), tx).unwrap();
 
         match next_event(&mut rx).await {
             AcpRuntimeEvent::SessionStarted { session_id, .. } => {
@@ -1076,8 +1079,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let agent = prompt_agent(dir.path());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let runtime =
-            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+        let runtime = AcpRuntime::start(config(python_command(&agent), dir.path()), tx).unwrap();
 
         match next_event(&mut rx).await {
             AcpRuntimeEvent::SessionStarted { .. } => {}
@@ -1109,7 +1111,7 @@ for line in sys.stdin:
         let agent = prompt_agent(dir.path());
         for restore in [AcpRestoreMode::Load, AcpRestoreMode::Resume] {
             let (tx, mut rx) = mpsc::unbounded_channel();
-            let mut cfg = config(agent.to_string_lossy().to_string(), dir.path());
+            let mut cfg = config(python_command(&agent), dir.path());
             cfg.restore = restore;
             cfg.session_id = Some("runtime-session".into());
             let runtime = AcpRuntime::start(cfg, tx).unwrap();
@@ -1137,7 +1139,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let both = prompt_agent(dir.path());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut cfg = config(both.to_string_lossy().to_string(), dir.path());
+        let mut cfg = config(python_command(&both), dir.path());
         cfg.restore = AcpRestoreMode::Auto;
         cfg.session_id = Some("runtime-session".into());
         let runtime = AcpRuntime::start(cfg, tx).unwrap();
@@ -1157,7 +1159,7 @@ for line in sys.stdin:
         let load_only =
             restore_capability_agent(dir.path(), "load-only-acp.py", r#"{"loadSession":True}"#);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut cfg = config(load_only.to_string_lossy().to_string(), dir.path());
+        let mut cfg = config(python_command(&load_only), dir.path());
         cfg.restore = AcpRestoreMode::Auto;
         cfg.session_id = Some("loadable-session".into());
         let runtime = AcpRuntime::start(cfg, tx).unwrap();
@@ -1176,7 +1178,7 @@ for line in sys.stdin:
 
         let no_restore = restore_capability_agent(dir.path(), "no-restore-acp.py", r#"{}"#);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut cfg = config(no_restore.to_string_lossy().to_string(), dir.path());
+        let mut cfg = config(python_command(&no_restore), dir.path());
         cfg.restore = AcpRestoreMode::Auto;
         cfg.session_id = Some("unrestorable-session".into());
         let runtime = AcpRuntime::start(cfg, tx).unwrap();
@@ -1199,8 +1201,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let agent = cancelling_agent(dir.path());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let runtime =
-            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+        let runtime = AcpRuntime::start(config(python_command(&agent), dir.path()), tx).unwrap();
         assert!(matches!(
             next_event(&mut rx).await,
             AcpRuntimeEvent::SessionStarted { .. }
@@ -1238,8 +1239,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let agent = permission_agent(dir.path());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let runtime =
-            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+        let runtime = AcpRuntime::start(config(python_command(&agent), dir.path()), tx).unwrap();
         assert!(matches!(
             next_event(&mut rx).await,
             AcpRuntimeEvent::SessionStarted { .. }
@@ -1298,8 +1298,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let agent = wrong_session_permission_agent(dir.path());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let runtime =
-            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+        let runtime = AcpRuntime::start(config(python_command(&agent), dir.path()), tx).unwrap();
         match next_event(&mut rx).await {
             AcpRuntimeEvent::SessionStarted { session_id, .. } => {
                 assert_eq!(session_id, "right-session")
@@ -1326,8 +1325,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let agent = late_after_finish_agent(dir.path());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let runtime =
-            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+        let runtime = AcpRuntime::start(config(python_command(&agent), dir.path()), tx).unwrap();
         assert!(matches!(
             next_event(&mut rx).await,
             AcpRuntimeEvent::SessionStarted { .. }
@@ -1360,8 +1358,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let agent = permission_flood_agent(dir.path());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let runtime =
-            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+        let runtime = AcpRuntime::start(config(python_command(&agent), dir.path()), tx).unwrap();
         assert!(matches!(
             next_event(&mut rx).await,
             AcpRuntimeEvent::SessionStarted { .. }
@@ -1396,7 +1393,7 @@ for _line in sys.stdin:
 "#,
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut cfg = config(agent.to_string_lossy().to_string(), dir.path());
+        let mut cfg = config(python_command(&agent), dir.path());
         cfg.startup_timeout = Duration::from_millis(200);
         let runtime = AcpRuntime::start(cfg, tx).unwrap();
         match next_event(&mut rx).await {

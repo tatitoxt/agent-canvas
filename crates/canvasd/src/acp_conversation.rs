@@ -861,7 +861,7 @@ for line in sys.stdin:
     fn start(dir: &Path, command: PathBuf) -> AcpConversationStart {
         AcpConversationStart {
             agent_id: "agent-1".to_string(),
-            command: command.to_string_lossy().to_string(),
+            command: format!("python3 {}", command.to_string_lossy()),
             cwd: dir.to_path_buf(),
             restore: AcpRestoreMode::New,
             session_id: None,
