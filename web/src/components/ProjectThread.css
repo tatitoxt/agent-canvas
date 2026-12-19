@@ -419,3 +419,32 @@
 .cv-thread-system-detail strong:first-child { margin-top: 0; }
 .cv-thread-system-note { color: var(--cc-muted); font-size: var(--cv-text-xxs); }
 .cv-thread-system-raw { font-family: var(--cv-font-mono); font-size: 10px; }
+.cv-thread-reply-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.cv-thread-reply-heading .cv-thread-author {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-project-thread .cv-thread-fork-action {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cc-muted);
+  opacity: 0.72;
+}
+.cv-project-thread .cv-thread-fork-action:is(:hover, :focus-visible) {
+  background: var(--cv-ink-fill-active);
+  color: var(--cv-ink);
+  opacity: 1;
+}

@@ -10,6 +10,8 @@ type Props = {
   pending: boolean;
   close: () => void;
   confirm: (goal: string, includeTerminal: boolean, beforeSeq?: number, checkpointEventId?: string) => void;
+  /** Optional durable event to preselect when the dialog opens from a turn. */
+  initialCheckpointEventId?: string;
 };
 
 function previewText(text: string) {
@@ -39,14 +41,14 @@ export function conversationForkCheckpoints(events: ThreadEvent[]): ThreadEvent[
     .reverse();
 }
 
-function Dialog({ agent, pending, close, confirm }: Props) {
+function Dialog({ agent, pending, close, confirm, initialCheckpointEventId }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const terminalAvailable = agent.session?.capabilities?.input !== "acp_prompt"
     && agent.command?.trimStart().startsWith("acp:") !== true;
   const [goal, setGoal] = useState("Continue the work from this context.");
   const [includeTerminal, setIncludeTerminal] = useState(false);
   const [threadEvents, setThreadEvents] = useState<ThreadEvent[] | null>(null);
-  const [checkpoint, setCheckpoint] = useState("");
+  const [checkpoint, setCheckpoint] = useState(initialCheckpointEventId ?? "");
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -70,8 +72,10 @@ function Dialog({ agent, pending, close, confirm }: Props) {
     };
   }, [agent.id]);
   const checkpoints = useMemo(() => conversationForkCheckpoints(threadEvents ?? []), [threadEvents]);
-  const checkpointValue = checkpoint || (checkpoints[0] ? String(checkpoints[0].seq) : "");
-  const selectedCheckpoint = checkpoints.find((event) => String(event.seq) === checkpointValue);
+  const checkpointValue = checkpoint && checkpoints.some((event) => event.event_id === checkpoint)
+    ? checkpoint
+    : (checkpoints[0]?.event_id ?? "");
+  const selectedCheckpoint = checkpoints.find((event) => event.event_id === checkpointValue);
   const beforeSeq = selectedCheckpoint ? selectedCheckpoint.seq + 1 : undefined;
   const contextLoading = threadEvents === null;
   const goalBytes = new TextEncoder().encode(goal).length;
@@ -122,7 +126,7 @@ function Dialog({ agent, pending, close, confirm }: Props) {
             {contextLoading && <option value="">Loading durable checkpoints…</option>}
             {!contextLoading && !checkpoints.length && <option value="">No durable operator/model checkpoints</option>}
             {checkpoints.map((event) => (
-              <option key={event.event_id} value={String(event.seq)}>{checkpointLabel(event)}</option>
+              <option key={event.event_id} value={event.event_id}>{checkpointLabel(event)}</option>
             ))}
           </select>
           <small>

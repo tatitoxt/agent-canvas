@@ -6,6 +6,7 @@ import { getDaemonClient } from "../store/board-connect";
 import { durableThreadLines, formatStructuredInstructions, parseCanvasInstructionPrompt, projectDraftBlock, projectMessageError, projectThreadBlock, threadEntryKind, visibleCanvasTaskText, type DurableThreadLine } from "../store/projectThread";
 import { Icon } from "./icons";
 import { useThreadDraft } from "../store/threadDraft";
+import { ConversationForkDialog, conversationForkCheckpoints } from "./ConversationForkDialog";
 import "./ProjectThread.css";
 
 
@@ -67,7 +68,7 @@ function SystemInstructionRow({ text }: { text: string }) {
   return <div data-kind="system">Canvas instructions: {text}</div>;
 }
 
-function DurableThreadRow({ line, provider }: { line: DurableThreadLine; provider?: string }) {
+function DurableThreadRow({ line, provider, onForkCheckpoint }: { line: DurableThreadLine; provider?: string; onForkCheckpoint?: (eventId: string) => void }) {
   if (line.kind === "system") return <SystemInstructionRow text={line.text} />;
   if (line.kind === "thought") {
     return <details data-kind="thought">
@@ -93,7 +94,20 @@ function DurableThreadRow({ line, provider }: { line: DurableThreadLine; provide
   }
   if (line.kind === "reply") {
     return <div data-role="thread" data-kind="reply">
-      <strong className="cv-thread-author">{provider || "Agent"} · ACP</strong>
+      <div className="cv-thread-reply-heading">
+        <strong className="cv-thread-author">{provider || "Agent"} · ACP</strong>
+        {onForkCheckpoint && line.event && (
+          <button
+            type="button"
+            className="cv-thread-fork-action"
+            title={`Fork conversation from checkpoint #${line.event.seq}`}
+            aria-label={`Fork conversation from checkpoint #${line.event.seq}`}
+            onClick={() => onForkCheckpoint(line.event!.event_id)}
+          >
+            <Icon name="pr-branch" size={12} />
+          </button>
+        )}
+      </div>
       {line.text}
     </div>;
   }
@@ -116,6 +130,8 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
   const block = useBoard(s => projectThreadBlock(s, agent.id, canvas));
   const draftBlocked = useBoard(s => !!projectDraftBlock(s, agent.id, canvas));
   const [failed, setFailed] = useState(false);
+  const [forkCheckpointEventId, setForkCheckpointEventId] = useState<string | null>(null);
+  const [forkOpen, setForkOpen] = useState(false);
   const [durable, setDurable] = useState<{ supported: boolean; events: ThreadEvent[] }>({ supported: false, events: [] });
   const liveAgent = useBoard(s => s.agents[agent.id]);
   const structuredAcp = liveAgent?.session?.capabilities?.input === "acp_prompt"
@@ -146,6 +162,16 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
     () => durableThreadLines(durable.events, lines, taskPrompt),
     [durable.events, lines, taskPrompt],
   );
+  const forkCheckpointIds = useMemo(
+    () => new Set(conversationForkCheckpoints(durable.events).map((event) => event.event_id)),
+    [durable.events],
+  );
+  const forkConversation = useBoard(s => s.forkConversation);
+  const forkPending = useBoard(s => Boolean(s.forkOutputStates[agent.id]));
+  const openForkCheckpoint = liveAgent ? (eventId: string) => {
+    setForkCheckpointEventId(eventId);
+    setForkOpen(true);
+  } : undefined;
   const latest = lines.at(-1);
   useLayoutEffect(() => {
     const el = scroll.current;
@@ -220,7 +246,12 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
           </div>;
         })}
         {durableRows.map((line) => (
-          <DurableThreadRow key={line.key} line={line} provider={provider} />
+          <DurableThreadRow
+            key={line.key}
+            line={line}
+            provider={provider}
+            onForkCheckpoint={line.event && forkCheckpointIds.has(line.event.event_id) ? openForkCheckpoint : undefined}
+          />
         ))}
       </div>
       <form onKeyDown={e => e.stopPropagation()} onSubmit={event => {
@@ -238,6 +269,18 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
       </form>
       <small role="status">{error || (failed ? "Not queued. Check delivery before retrying."
         : project ? `${project} · ${agent.name} · ${transportLabel} · ${durable.supported ? "Durable" : "Local"} history` : `${transportLabel} · ${durable.supported ? "Durable" : "Local"} history`)}</small>
+      {forkOpen && liveAgent && (
+        <ConversationForkDialog
+          agent={liveAgent}
+          pending={forkPending}
+          initialCheckpointEventId={forkCheckpointEventId ?? undefined}
+          close={() => setForkOpen(false)}
+          confirm={(goal, includeTerminal, beforeSeq, checkpointEventId) => {
+            setForkOpen(false);
+            void forkConversation(agent.id, goal, includeTerminal, beforeSeq, checkpointEventId);
+          }}
+        />
+      )}
     </section>
   );
 }
