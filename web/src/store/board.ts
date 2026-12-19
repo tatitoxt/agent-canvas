@@ -1052,6 +1052,10 @@ export type BoardState = {
    * the editor even when they point to the same worktree. */
   explorerRequestSequence: number;
   explorerRequest: { id: number; dir: string | null } | null;
+  /** Latest operator request to open Settings on one section. Transient UI
+   * routing only; the nonce lets repeated requests for the same section reapply. */
+  settingsSectionRequest: { id: number; section: string } | null;
+  requestSettingsSection: (section: string) => void;
   openExplorer: (dir?: string) => void;
   acknowledgeExplorerRequest: (id: number) => void;
   repoRead: (dir: string, path: string) => void;
@@ -1585,6 +1589,12 @@ export const useBoard = create<BoardState>((set, get) => ({
   repoFiles: {},
   repoFileVersions: {},
   studioDoc: null,
+  settingsSectionRequest: null,
+  requestSettingsSection: (section) => {
+    if (!section.trim()) return;
+    const id = (get().settingsSectionRequest?.id ?? 0) + 1;
+    set({ settingsSectionRequest: { id, section } });
+  },
   theme: localStorage.getItem("cv-theme") ?? "obsidian",
   setTheme: (t) => {
     localStorage.setItem("cv-theme", t);

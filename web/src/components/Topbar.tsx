@@ -335,11 +335,11 @@ export const Topbar = memo(function Topbar({
       </div>
     ) : null;
 
-  const row = (icon: string, label: string, hint: string, onClick?: () => void, dim?: boolean) => (
+  const row = (icon: string, label: string, hint: string, onClick?: () => void) => (
     <button
       key={label}
-      disabled={dim && !onClick}
-      style={{ ...menuRow, opacity: dim ? 0.45 : 1, cursor: onClick ? "pointer" : "default" }}
+      disabled={!onClick}
+      style={{ ...menuRow, cursor: onClick ? "pointer" : "default" }}
       title={hint}
       onClick={() => { onClick?.(); setMenu(null); }}
       onMouseEnter={(e) => (e.currentTarget.style.background = "var(--cv-glass-hi)")}
@@ -347,7 +347,6 @@ export const Topbar = memo(function Topbar({
     >
       <Icon name={icon} size={14} color="var(--cv-ink-dim)" />
       <span style={{ flex: 1 }}>{label}</span>
-      {dim && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>soon</span>}
     </button>
   );
 
@@ -412,8 +411,10 @@ export const Topbar = memo(function Topbar({
                 <span style={{ flex: 1 }}>This Mac</span>
                 <span aria-hidden="true" style={{ color: "var(--cv-done)", fontSize: "var(--cv-text-xs)" }}>✓</span>
               </div>
-              {row("ws", "Cloud box", "remote runner — soon", undefined, true)}
-              {row("bot", "Phone", "pair a device — soon", undefined, true)}
+              {row("bot", "Phone", "pair a device in Settings", () => {
+                useBoard.getState().requestSettingsSection("mobile");
+                onNav("settings");
+              })}
             </>
           ))}
         </div>

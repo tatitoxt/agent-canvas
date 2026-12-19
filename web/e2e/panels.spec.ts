@@ -1283,14 +1283,12 @@ test("Extras opens GitHub Actions as a live canvas panel", async ({ page }) => {
   await expect(page.locator(".cv-menu")).toHaveCount(0);
 });
 
-test("Extras opens Code Editor in the repo explorer and leaves unavailable integrations visible", async ({ page }) => {
+test("Extras opens Code Editor without advertising unavailable integrations", async ({ page }) => {
   await boot(page);
   await page.locator("button[title^='Extras —']").click();
   const menu = page.locator(".cv-menu").filter({ hasText: "Extras" }).first();
-  const discord = menu.getByRole("button", { name: /Discord bridge/ });
-  await expect(discord).toContainText("soon");
-  await discord.click();
-  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("button", { name: /Discord bridge/ })).toHaveCount(0);
+  await expect(menu).not.toContainText("soon");
 
   await menu.getByRole("button", { name: "Code Editor" }).click();
   await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
@@ -1386,11 +1384,15 @@ test("machine menu marks This Mac as selected without exposing a dead action", a
   const menu = page.locator(".cv-menu").filter({ hasText: "Machine" }).first();
   await expect(menu.getByRole("status", { name: "This Mac selected; agents run locally" })).toBeVisible();
   await expect(menu.getByRole("button", { name: "This Mac" })).toHaveCount(0);
-  const cloud = menu.getByRole("button", { name: /Cloud box.*soon/ });
-  const phone = menu.getByRole("button", { name: /Phone.*soon/ });
-  await expect(cloud).toBeDisabled();
-  await expect(phone).toBeDisabled();
-  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("button", { name: /Cloud box/ })).toHaveCount(0);
+  await expect(menu).not.toContainText("soon");
+  const phone = menu.getByRole("button", { name: "Phone" });
+  await expect(phone).toBeEnabled();
+  await phone.click();
+  const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await expect(settings).toBeVisible();
+  await expect(settings.getByRole("tab", { name: "Mobile", selected: true })).toBeVisible();
+  await expect(settings).toContainText("Phone triage");
 });
 
 test("topbar labels Panels and opens Mission Map from its live summary", async ({ page }) => {
