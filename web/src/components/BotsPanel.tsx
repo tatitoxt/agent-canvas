@@ -93,10 +93,10 @@ function Profiles({board}: {board:string}) {
           void upload(e.currentTarget.files?.[0]); e.currentTarget.value="";
         }}/>
         <div className="bot-person">
-          <label className="bot-name-field"><span>Name</span><input aria-label="Name" placeholder="Scout" required maxLength={80} value={draft.name} onChange={e=>edit({...draft,name:e.target.value})}/></label>
+          <label className="bot-name-field"><span>Name</span><input aria-label="Name" placeholder="Scout" required maxLength={80} value={draft.name} onChange={e=>edit(current=>current && {...current,name:e.target.value})}/></label>
           <div className="photo-help">
             <button type="button" disabled={busy} title="PNG, JPEG, WebP, GIF or AVIF up to 5 MB" onClick={()=>input.current?.click()}>{draft.avatar?"Change image":"Upload image"}</button>
-            {draft.avatar?<button type="button" disabled={busy} onClick={()=>edit({...draft,avatar:""})}>Remove image</button>:<small>Drop or paste a custom image</small>}
+            {draft.avatar?<button type="button" disabled={busy} onClick={()=>edit(current=>current && {...current,avatar:""})}>Remove image</button>:<small>Drop or paste a custom image</small>}
           </div>
         </div>
       </div>
@@ -105,19 +105,19 @@ function Profiles({board}: {board:string}) {
           <div><h4>Job instructions</h4><p>What it owns, what it reads, what it returns and when it asks you.</p></div>
           <small title="Instructions and memory share a 2,400-byte limit">{bytes(draft.instructions)+bytes(draft.memory)} / 2,400</small>
         </div>
-        <label><span className="bot-field-label">Instructions</span><textarea placeholder="Own design review for this project. Check every active diff for visual regressions, report risks with file references, and wait for approval before editing." required rows={5} value={draft.instructions} onChange={e=>edit({...draft,instructions:e.target.value})}/></label>
+        <label><span className="bot-field-label">Instructions</span><textarea placeholder="Own design review for this project. Check every active diff for visual regressions, report risks with file references, and wait for approval before editing." required rows={5} value={draft.instructions} onChange={e=>edit(current=>current && {...current,instructions:e.target.value})}/></label>
       {!draft.instructions && <div className="bot-starters">{[
         ["Review code","Review the current diff. Report risks, affected files and missing tests. Wait for approval before editing."],
         ["Test UI","Check the main user flow at narrow and wide widths. Report clipping, alignment and keyboard issues."],
         ["Triage bugs","Reproduce the reported problem and summarize steps, expected behavior and actual behavior."]
-      ].map(([label,instructions])=><button type="button" key={label} onClick={()=>edit({...draft,instructions})}>{label}</button>)}</div>}
+      ].map(([label,instructions])=><button type="button" key={label} onClick={()=>edit(current=>current && {...current,instructions})}>{label}</button>)}</div>}
       </section>
       <details className="bot-context">
         <summary><span><b>Memory</b><small>Durable facts the bot should carry forward.</small></span><em>{draft.memory_off?"Off":draft.memory.trim()?"Included":"Optional"}</em></summary>
       <div className="memory-body">
         <p>Keep this short and stable. Do not store secrets, tokens or task-specific details.</p>
-        <label className="memory-toggle"><input type="checkbox" checked={!draft.memory_off} onChange={e=>edit({...draft,memory_off:!e.target.checked})}/><span>Include in tasks</span></label>
-      <textarea aria-label="Memory" placeholder="Example: this repo uses serial Playwright runs; never commit node_modules; prefer small PRs." rows={3} value={draft.memory} onChange={e=>edit({...draft,memory:e.target.value})}/>
+        <label className="memory-toggle"><input type="checkbox" checked={!draft.memory_off} onChange={e=>edit(current=>current && {...current,memory_off:!e.target.checked})}/><span>Include in tasks</span></label>
+      <textarea aria-label="Memory" placeholder="Example: this repo uses serial Playwright runs; never commit node_modules; prefer small PRs." rows={3} value={draft.memory} onChange={e=>edit(current=>current && {...current,memory:e.target.value})}/>
       <div className="memory-foot"><small>{bytes(draft.memory)} bytes</small></div>
       </div>
       </details>
@@ -125,25 +125,25 @@ function Profiles({board}: {board:string}) {
         <div className="bot-section-heading compact">
           <div><h4>Run setup</h4><p>Choose where tasks start. Every task still waits for your review.</p></div>
         </div>
-      <div className="profile-pair"><label>Agent<span className="bot-choice has-mark"><CliMark cli={draft.cli} size={15} color={cliMeta(draft.cli).color}/><select value={draft.cli} onChange={e=>edit({...draft,cli:e.target.value,model:undefined,account_id:undefined})}>
+      <div className="profile-pair"><label>Agent<span className="bot-choice has-mark"><CliMark cli={draft.cli} size={15} color={cliMeta(draft.cli).color}/><select value={draft.cli} onChange={e=>edit(current=>current && {...current,cli:e.target.value,model:undefined,account_id:undefined})}>
         <option value="codex">Codex</option><option value="claude">Claude Code</option><option value="amp">Amp</option><option value="gemini">Gemini</option>
       </select></span></label>
-      <label>Workspace<span className="bot-choice"><select value={draft.workspace} onChange={e=>edit({...draft,workspace:e.target.value})}>
+      <label>Workspace<span className="bot-choice"><select value={draft.workspace} onChange={e=>edit(current=>current && {...current,workspace:e.target.value})}>
         <option value="">Board repository</option>
         {Object.values(spaces).filter(w=>(w.board_id??"main")===board).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
       </select></span></label></div>
       {setupCount > 0 && <div className="profile-pair" style={setupCount===1?{gridTemplateColumns:"minmax(0,1fr)"}:undefined}>
         {models.length > 0 && <label>Model<input list="bot-model-choices" aria-label="Bot model" placeholder="Default model"
           title="Choose a suggestion or enter a model ID available on the selected account"
-          value={draft.model ?? ""} onChange={e=>edit({...draft,model:e.target.value||undefined})}/>
+          value={draft.model ?? ""} onChange={e=>edit(current=>current && {...current,model:e.target.value||undefined})}/>
           <datalist id="bot-model-choices">{models.map(m=><option key={m} value={m}/>)}</datalist></label>}
-        {(providerAccounts.length > 0 || accountMissing) && <label>Sign-in<span className="bot-choice"><select aria-label="Bot sign-in" value={draft.account_id ?? ""} onChange={e=>edit({...draft,account_id:e.target.value||undefined})}>
+        {(providerAccounts.length > 0 || accountMissing) && <label>Sign-in<span className="bot-choice"><select aria-label="Bot sign-in" value={draft.account_id ?? ""} onChange={e=>edit(current=>current && {...current,account_id:e.target.value||undefined})}>
           <option value="">Machine default</option>
           {draft.account_id && !providerAccounts.some(a=>a.account_id===draft.account_id) && <option value={draft.account_id}>Missing account — choose another sign-in</option>}
           {providerAccounts.map(a=><option key={a.account_id} value={a.account_id}>@{a.label}</option>)}
         </select></span></label>}
       </div>}
-      <label>Inbox reminder<span className="bot-choice"><select value={draft.minutes ?? 0} onChange={e=>edit({...draft,minutes:Number(e.target.value)})}>
+      <label>Inbox reminder<span className="bot-choice"><select value={draft.minutes ?? 0} onChange={e=>edit(current=>current && {...current,minutes:Number(e.target.value)})}>
         <option value={0}>Manual only</option><option value={30}>Every 30 minutes</option>
         <option value={60}>Hourly</option><option value={1440}>Daily</option><option value={10080}>Weekly</option>
       </select></span></label>

@@ -114,6 +114,14 @@ exec cat
 });
 
 test("bot profile launches its frozen model and named account",async({page},info)=>{
+  let savedBot:any;
+  page.on("websocket",ws=>ws.on("framesent",({payload})=>{
+    if(typeof payload!=="string") return;
+    try {
+      const msg=JSON.parse(payload);
+      if(msg.cmd==="bots" && msg.action?.kind==="save") savedBot=msg.action.bot;
+    } catch { /* PTY and non-JSON frames share the socket. */ }
+  }));
   const {port,token}=stack();
   const socket=new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
   const events:Record<string,any>[]=[];
@@ -146,6 +154,8 @@ exec cat
     await panel.getByLabel("Bot model").fill("gpt-6.2-astra");
     await panel.getByLabel("Bot sign-in").selectOption({label:"@work"});
     await panel.getByText("Save bot").click();
+    expect(savedBot?.model).toBe("gpt-6.2-astra");
+    expect(savedBot?.account_id).toMatch(/^acct-/);
     await expect(panel.locator("article").first()).toContainText("codex · gpt-6.2-astra · Board repository · @work");
     await panel.screenshot({path:info.outputPath("account-model-profile.png")});
 
