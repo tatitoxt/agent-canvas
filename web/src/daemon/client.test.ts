@@ -951,6 +951,39 @@ describe("CanvasClient git ship", () => {
     await expect(client.forkOutput("agent-a")).rejects.toThrow("does not support fork output");
     expect(socket.send).not.toHaveBeenCalled();
   });
+
+  it("sends a correlated conversation fork request and resolves its matching result", async () => {
+    const { client, socket } = createClient(["conversation_fork"]);
+    const forked = client.forkConversation("agent-a", "continue carefully", true);
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id?: string };
+    expect(request).toMatchObject({
+      cmd: "fork_conversation",
+      agent_id: "agent-a",
+      goal: "continue carefully",
+      include_terminal: true,
+    });
+    expect(request.request_id).toBeTruthy();
+
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "fork_conversation_result",
+        request_id: request.request_id,
+        agent_id: "agent-a",
+        forked_agent_id: "agent-b",
+        success: true,
+        output: "copied",
+        error: null,
+      }),
+    } as MessageEvent);
+
+    await expect(forked).resolves.toMatchObject({ success: true, forked_agent_id: "agent-b" });
+  });
+
+  it("rejects conversation fork before sending when the daemon does not advertise it", async () => {
+    const { client, socket } = createClient([]);
+    await expect(client.forkConversation("agent-a", "continue", true)).rejects.toThrow("does not support conversation fork");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
 });
 
 describe("CanvasClient plan task launch capability", () => {

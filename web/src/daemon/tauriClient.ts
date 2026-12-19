@@ -15,6 +15,7 @@ import {
   type ConnectorInventory,
   type ConnectorRecord,
   type CoordinatorInputResult,
+  type ForkConversationResult,
   type ForkOutputResult,
   type GitShipResult,
   type GitShipTarget,
@@ -806,6 +807,11 @@ export class TauriCanvasClient {
 
   async forkOutput(agentId: string): Promise<ForkOutputResult> {
     const result = await invoke<Omit<ForkOutputResult, "agent_id" | "request_id">>("fork_output", { agentId });
+    return { ...result, agent_id: agentId, request_id: null };
+  }
+
+  async forkConversation(agentId: string, goal: string, includeTerminal: boolean): Promise<ForkConversationResult> {
+    const result = await invoke<Omit<ForkConversationResult, "agent_id" | "request_id">>("fork_conversation", { agentId, goal, includeTerminal });
     return { ...result, agent_id: agentId, request_id: null };
   }
 

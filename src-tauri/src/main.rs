@@ -2289,6 +2289,173 @@ fn fork_output(
 }
 
 #[tauri::command]
+fn fork_conversation(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    agent_id: String,
+    goal: Option<String>,
+    include_terminal: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let failure = |message: String| {
+        Ok(serde_json::json!({
+            "success": false,
+            "forked_agent_id": null,
+            "output": "",
+            "error": message,
+        }))
+    };
+    let row = match state.store.agent_record(&agent_id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return failure("agent session not found".to_string()),
+        Err(error) => return failure(error.to_string()),
+    };
+    let (_, source_name, command, _, _, workspace_id, permission, board_id, account_id) = row;
+    let source_cwd = match state.store.agent_cwd(&agent_id) {
+        Ok(cwd) => cwd,
+        Err(error) => return failure(error.to_string()),
+    };
+    let Some(source_worktree) = canvasd::gitship::worktree_for_agent(
+        &state.repo_root,
+        state
+            .store
+            .agent_repo(&agent_id)
+            .map_err(|error| error.to_string())?,
+        state
+            .store
+            .agent_worktree(&agent_id)
+            .map_err(|error| error.to_string())?,
+    ) else {
+        return failure("no worktree for agent".to_string());
+    };
+    let terminal_tail = if include_terminal.unwrap_or(false) {
+        state
+            .orchestrator
+            .agents
+            .scrollback(&agent_id)
+            .map(|bytes| {
+                canvasd::agent::strip_ansi(&String::from_utf8_lossy(&bytes)).replace('\r', "")
+            })
+    } else {
+        None
+    };
+    let seed = match canvasd::conversation_fork::build_conversation_fork_seed(
+        &state.store,
+        &agent_id,
+        &source_name,
+        goal.as_deref().unwrap_or(""),
+        terminal_tail.as_deref(),
+    ) {
+        Ok(seed) => seed,
+        Err(error) => return failure(error.to_string()),
+    };
+    let repo_root = workspace_id
+        .as_deref()
+        .and_then(|workspace| state.store.workspace_repo(workspace).ok().flatten())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.repo_root.clone());
+    let fork_name = format!("{source_name} fork");
+    let prepared = match canvasd::fork::prepare_copy(
+        &state.orchestrator.agents,
+        &repo_root,
+        &source_worktree,
+        &fork_name,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => return failure(error.to_string()),
+    };
+    let target_worktree = prepared.target_worktree.clone();
+    let spawned = state.orchestrator.spawn_preallocated(
+        &prepared.agent_id,
+        &fork_name,
+        &command,
+        &source_cwd,
+        workspace_id.as_deref(),
+        &permission,
+        board_id.as_deref(),
+        account_id.as_deref(),
+        Some(seed.prompt.as_str()),
+        None,
+    );
+    let (forked_id, board, ready) = match spawned {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            let _ = state.orchestrator.agents.kill(&prepared.agent_id);
+            let _ = canvasd::fork::discard_prepared(&repo_root, &prepared);
+            return failure(error);
+        }
+    };
+    let _ = ready.send(());
+    if let Some(origin_thread_id) = seed.origin_thread_id {
+        if let Err(error) = state
+            .store
+            .mark_agent_thread_origin(&forked_id, &origin_thread_id)
+        {
+            tracing::warn!(%error, agent_id = %forked_id, "failed to record conversation fork provenance");
+        }
+    }
+    let delayed = state.orchestrator.clone();
+    let target = forked_id.clone();
+    let text = seed.prompt.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        if delayed.agents.is_acp(&target) {
+            let _ = delayed.agents.write_prompt(&target, &text, None);
+        } else {
+            let mut data = text.into_bytes();
+            data.push(b'\r');
+            let _ = delayed.gated_write(&target, &data);
+        }
+    });
+    emit_control(
+        &app,
+        &ServerMsg::Spawned {
+            agent_id: forked_id.clone(),
+            name: fork_name,
+            command,
+            permission,
+            workspace_id,
+            board_id: board,
+            fallback_from: None,
+            worktree: Some(target_worktree.to_string_lossy().to_string()),
+            private: state.store.bot_run_has_agent(&forked_id).unwrap_or(false),
+            session: state.store.agent_session(&forked_id).ok().flatten(),
+        },
+    );
+    let path_details = dirty_entries(&target_worktree);
+    let paths = path_details
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect::<Vec<_>>();
+    emit_control(
+        &app,
+        &ServerMsg::Diff {
+            agent_id: forked_id.clone(),
+            files: paths.len() as u32,
+            paths,
+            path_details,
+            branch: worktree_branch(&target_worktree),
+        },
+    );
+    emit_control(
+        &app,
+        &ServerMsg::ForkConversationResult {
+            request_id: None,
+            agent_id: agent_id.clone(),
+            forked_agent_id: Some(forked_id.clone()),
+            success: true,
+            output: prepared.outcome.output.clone(),
+            error: None,
+        },
+    );
+    Ok(serde_json::json!({
+        "success": true,
+        "forked_agent_id": forked_id,
+        "output": prepared.outcome.output,
+        "error": null,
+    }))
+}
+
+#[tauri::command]
 fn git_ship(
     state: State<'_, CanvasState>,
     agent_id: String,
@@ -6328,6 +6495,7 @@ fn main() {
             git_push,
             git_ship,
             fork_output,
+            fork_conversation,
             studio_doc,
             connector_list,
             slack_connect,

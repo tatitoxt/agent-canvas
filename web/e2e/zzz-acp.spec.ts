@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures.mjs";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import WebSocket from "ws";
 
@@ -118,6 +118,69 @@ test("structured ACP agents round-trip prompt text into the durable thread", asy
   await expect(page.locator(".terminal-drawer .xterm")).toHaveCount(0);
   await expect(page.getByTestId("structured-acp-notice")).toContainText("no terminal scrollback");
   await reloadedCard.screenshot({ path: info.outputPath("acp-roundtrip.png") });
+});
+
+test("conversation fork seeds durable context into a copied ACP worktree", async ({ page }, info) => {
+  const { port, token, repo } = await boot(page);
+  const name = `acp-fork-${Date.now()}`;
+  const agentId = await spawnAcpAgent(port, token, name, "acp:acp-fixture");
+  const sourceWorktree = resolve(repo, ".canvas-worktrees", agentId);
+  writeFileSync(resolve(sourceWorktree, "fork-context.txt"), "copy me into the fork\n");
+
+  const sourceCard = page.locator(`.react-flow__node[data-id="${agentId}"] .agent-card`);
+  await expect(sourceCard).toBeVisible({ timeout: 10_000 });
+  await sourceCard.getByRole("button", { name: "Chat", exact: true }).click();
+  await sourceCard.getByLabel(`Message ${name}`).fill("seeded source question");
+  await sourceCard.getByRole("button", { name: "Send message" }).click();
+  await expect(sourceCard.getByRole("log")).toContainText("structured fixture answer", { timeout: 8_000 });
+
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Source Control to canvas" }).click();
+  const sourceControl = page.locator(".react-flow__node[data-id='panel-sc']");
+  await expect(sourceControl).toBeVisible();
+  await expect(sourceControl).toContainText("fork-context.txt", { timeout: 8_000 });
+  await sourceControl.getByRole("button", { name: "review diff" }).click();
+
+  const review = page.locator(".react-flow__node[data-id='panel-review']");
+  await expect(review).toBeVisible();
+  await review.getByRole("button", { name: "fork conversation" }).click();
+  const dialog = page.getByRole("dialog", { name: "Fork conversation" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("Fallback context seed");
+  await expect(dialog).toContainText("memory and setup envelopes excluded");
+  await dialog.getByLabel(/what should the fork do/i).fill("continue alternate safely");
+  await dialog.screenshot({ path: info.outputPath("conversation-fork-dialog.png") });
+  await dialog.getByRole("button", { name: "fork conversation" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".glass-pill").filter({ hasText: "conversation with a context seed" })).toBeVisible({ timeout: 10_000 });
+
+  let forkedId: string | undefined;
+  await expect.poll(async () => {
+    const agentIds = await page.locator(".react-flow__node[data-id]").evaluateAll((nodes) =>
+      nodes
+        .filter((node) => node.querySelector(".agent-card"))
+        .map((node) => node.getAttribute("data-id"))
+        .filter((id): id is string => Boolean(id))
+    );
+    forkedId = agentIds.find((id) => id !== agentId && !id.startsWith("panel-"));
+    return forkedId;
+  }, { timeout: 8_000 }).not.toBeUndefined();
+  expect(forkedId).toBeTruthy();
+  const forkCard = page.locator(`.react-flow__node[data-id="${forkedId}"] .agent-card`);
+  await expect(forkCard).toBeVisible({ timeout: 10_000 });
+  await forkCard.getByRole("button", { name: "Chat", exact: true }).click();
+  const forkLog = forkCard.getByRole("log");
+  await expect(forkLog).toContainText("Operator goal: continue alternate safely.", { timeout: 10_000 });
+  await expect(forkLog).toContainText("Operator: seeded source question");
+  await expect(forkLog).toContainText("Agent: structured fixture answer");
+  await expect(forkLog).toContainText("structured fixture answer", { timeout: 10_000 });
+  const forkOverflow = await forkLog.evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(forkOverflow).toBeLessThanOrEqual(1);
+
+  await expect(sourceCard.getByRole("log")).not.toContainText("Operator goal: continue alternate safely.");
+  expect(readFileSync(resolve(repo, ".canvas-worktrees", forkedId!, "fork-context.txt"), "utf8")).toBe("copy me into the fork\n");
+  expect(readFileSync(resolve(sourceWorktree, "fork-context.txt"), "utf8")).toBe("copy me into the fork\n");
+  await forkCard.screenshot({ path: info.outputPath("conversation-fork-thread.png") });
 });
 
 test("ACP fresh sessions stay available when the provider cannot restore", async ({ page }, info) => {

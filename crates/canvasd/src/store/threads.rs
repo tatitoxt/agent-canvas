@@ -540,6 +540,42 @@ impl Store {
         Ok(Some(thread))
     }
 
+    /// Record the source thread for a fork created as a separate durable
+    /// agent. Unlike `fork_agent_thread`, this does not archive or replace the
+    /// target thread; it only fills provenance once.
+    pub fn mark_agent_thread_origin(
+        &self,
+        agent_id: &str,
+        origin_thread_id: &str,
+    ) -> Result<Option<AgentThread>> {
+        anyhow::ensure!(
+            !origin_thread_id.is_empty() && origin_thread_id.len() <= 160,
+            "invalid origin thread id"
+        );
+        let Some(thread) = self.ensure_agent_thread(agent_id)? else {
+            return Ok(None);
+        };
+        let conn = self.conn.lock().unwrap();
+        let origin_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_threads WHERE thread_id = ?1)",
+            [origin_thread_id],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(origin_exists, "origin conversation thread does not exist");
+        conn.execute(
+            "UPDATE agent_threads SET origin_thread_id=?2, updated_at=datetime('now')
+             WHERE thread_id=?1 AND origin_thread_id IS NULL",
+            params![thread.thread_id.clone(), origin_thread_id],
+        )?;
+        conn.query_row(
+            &format!("SELECT {THREAD_COLUMNS} FROM agent_threads WHERE thread_id = ?1"),
+            [&thread.thread_id],
+            thread_from_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
     /// Explicitly clear every conversation event belonging to this durable
     /// agent, including archived fresh-session bifurcations. Thread identity
     /// and metadata survive; retention is otherwise unlimited and automatic
