@@ -6106,6 +6106,57 @@ async fn conversation_fork_copies_worktree_and_seeds_context_without_mutating_or
         }),
         "fork seed leaked into the original thread: {source_after_events:?}"
     );
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"thread_clear", "request_id":"conversation-fork-clear-source",
+            "agent_id":agent_id
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let cleared = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "thread_cleared" && m["request_id"] == "conversation-fork-clear-source"
+    })
+    .await;
+    assert!(
+        cleared
+            .iter()
+            .any(|m| m["type"] == "thread_cleared" && m["error"].is_null()),
+        "source thread clear failed: {cleared:?}"
+    );
+    ws.send(Message::Text(
+        json!({
+            "cmd":"fork_conversation", "request_id":"conversation-fork-stale",
+            "agent_id":agent_id, "goal":"continue the alternative", "include_terminal":false,
+            "before_seq":first_model_seq + 1
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let stale_messages = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "fork_conversation_result" && m["request_id"] == "conversation-fork-stale"
+    })
+    .await;
+    let stale = stale_messages
+        .iter()
+        .find(|m| m["type"] == "fork_conversation_result")
+        .unwrap_or_else(|| panic!("stale checkpoint fork result missing: {stale_messages:?}"));
+    assert_eq!(
+        stale["success"], false,
+        "stale checkpoint unexpectedly forked: {stale:?}"
+    );
+    assert!(
+        stale["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("selected conversation checkpoint is no longer available"),
+        "unexpected stale checkpoint error: {stale:?}"
+    );
 }
 
 #[cfg(unix)]
