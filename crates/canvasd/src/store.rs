@@ -5499,11 +5499,28 @@ mod schedule_claim_tests {
         };
         let tick = due(&db, "2020-01-01 00:00:00");
         let results = std::thread::scope(|scope| {
-            let first = scope.spawn(|| db.automation_claim_tick(&tick).unwrap());
-            let second = scope.spawn(|| db.automation_claim_tick(&tick).unwrap());
+            let first = scope.spawn(|| {
+                db.automation_claim_tick_for_agent(&tick, "worker-a")
+                    .unwrap()
+            });
+            let second = scope.spawn(|| {
+                db.automation_claim_tick_for_agent(&tick, "worker-b")
+                    .unwrap()
+            });
             (first.join().unwrap(), second.join().unwrap())
         });
         assert_ne!(results.0, results.1);
+        let prelinked_agent: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT agent_id FROM automation_ticks WHERE automation_id='a' AND due_at='2020-01-01 00:00:00'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(matches!(prelinked_agent.as_str(), "worker-a" | "worker-b"));
         drop(db);
         let db = Store::open(root.path()).unwrap();
         assert!(!db.automation_claim_tick(&tick).unwrap());
