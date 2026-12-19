@@ -420,6 +420,13 @@ fn worktree_repo_root(worktree: &Path) -> Option<std::path::PathBuf> {
 /// handover. Returns false when the agent was not launched by a correlated
 /// automation occurrence.
 pub fn restore_automation_guardrail(store: &Store, agents: &AgentManager, agent_id: &str) -> bool {
+    // This helper is only called after a continuation spawned or a detached
+    // shim was reattached. Restart may have made the occurrence interrupted,
+    // or an earlier exit may already have closed it as ended; continuing the
+    // same agent makes the newest one active again before its policy is read.
+    if store.automation_continue_agent(agent_id).is_err() {
+        return false;
+    }
     let Ok(Some((idle_secs, on_approval))) = store.automation_guardrails_for_agent(agent_id) else {
         return false;
     };
@@ -2992,6 +2999,13 @@ mod tests {
         let meta = agents.automation("worker").unwrap();
         assert_eq!(meta.idle_secs, 11);
         assert!(meta.deny_approvals);
+
+        agents.clear_automation("worker");
+        assert_eq!(store.automation_run_agent_exited("worker").unwrap(), 1);
+        assert!(
+            restore_automation_guardrail(&store, &agents, "worker"),
+            "explicit continuation must restore policy even after the prior process was closed as ended"
+        );
         assert!(!restore_automation_guardrail(&store, &agents, "other"));
     }
 

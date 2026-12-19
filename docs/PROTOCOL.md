@@ -440,6 +440,18 @@ UTF-8 bodies do not inflate or saturate control websocket frames:
 | `set_loop_enabled` | `loop_id`, `enabled`                                          | |
 | `pause_all` / `resume_all` | `board_id?`                                        | SIGSTOP/SIGCONT every live agent — PTYs freeze mid-task, output buffers in the kernel. |
 
+Automation occurrences are durable transport records in `automation_ticks`, not
+success verdicts. A scheduled trigger is claimed transactionally before launch and
+pre-linked to the chosen agent id; a manual run reserves `manual:<agent>` in the
+same way. The receipt moves that exact row from `reserved` to `started`, or to
+`spawn_failed` when launch fails before a valid execution. CLI fallback reassigns
+the same occurrence instead of duplicating it. Final process exit records `ended`;
+that only means the transport ended. A daemon/native restart marks unfinished
+occurrences `interrupted`, while a reattached or explicitly continued replacement
+reactivates its newest interrupted or transport-ended occurrence. Restoring a copy disables future
+schedules/loops and interrupts unfinished occurrences. Pausing a schedule clears
+future `next_run_at` but deliberately does not kill an execution already running.
+
 ## Daemon → client (`ServerMsg`)
 
 Sent once at connect:

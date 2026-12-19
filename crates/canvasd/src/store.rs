@@ -1541,6 +1541,8 @@ impl Store {
                    WHERE status != 'exited';
                  UPDATE bot_runs SET state='interrupted', error='snapshot restored before this run completed'
                    WHERE state IN ('reserved','started');
+                 UPDATE automation_ticks SET state='interrupted'
+                   WHERE state IN ('reserved','started');
                  UPDATE bot_reminders SET due=datetime('now','+' || minutes || ' minutes');
                  UPDATE delegations SET state = 'failed', resolved_at = datetime('now')
                    WHERE state = 'delegated';
@@ -2919,9 +2921,10 @@ impl Store {
 
     /// Every PTY dies with the daemon — on boot, mark anything not already
     /// exited as exited so stale "waiting"/"working" never replay as live.
-    /// Bot executions that were waiting for launch or running become
-    /// interrupted instead of silently looking successful; an explicit
-    /// respawn/resume can move the same execution back to started.
+    /// Bot executions and automation occurrences that were waiting for
+    /// launch or running become interrupted instead of silently looking
+    /// successful; an explicit respawn/resume/reattach can move the same
+    /// execution back to started.
     pub fn mark_all_exited(&self) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -2931,6 +2934,11 @@ impl Store {
         )?;
         tx.execute(
             "UPDATE bot_runs SET state='interrupted', error='host restarted before this run completed'
+             WHERE state IN ('reserved','started')",
+            (),
+        )?;
+        tx.execute(
+            "UPDATE automation_ticks SET state='interrupted'
              WHERE state IN ('reserved','started')",
             (),
         )?;
@@ -3007,13 +3015,41 @@ impl Store {
         Ok(())
     }
 
-    /// End the active or freshly parked automation occurrence for a node
-    /// whose replacement process launched successfully. Respawn/resume
-    /// continuations keep their occurrence; only an explicitly fresh session
-    /// supersedes it.
+    /// Reactivate the newest unfinished-or-ended occurrence when its original
+    /// agent is explicitly continued or reattached. A host restart makes the
+    /// outcome ambiguous, while an operator-chosen respawn/resume or a
+    /// restored detached shim is proof that the same conversation is running
+    /// again, so its captured guardrails become live once more.
+    pub fn automation_continue_agent(&self, agent_id: &str) -> Result<usize> {
+        Ok(self.conn.lock().unwrap().execute(
+            "UPDATE automation_ticks SET state='started'
+             WHERE rowid=(
+               SELECT rowid FROM automation_ticks
+               WHERE agent_id=?1 AND state IN ('interrupted','ended')
+               ORDER BY rowid DESC LIMIT 1
+             )",
+            [agent_id],
+        )?)
+    }
+
+    /// Close the newest active occurrence when its final process exits.
+    /// `ended` is transport truth, not a success verdict; fallback moves the
+    /// active occurrence before this terminal reconciliation runs.
+    pub fn automation_run_agent_exited(&self, agent_id: &str) -> Result<usize> {
+        Ok(self.conn.lock().unwrap().execute(
+            "UPDATE automation_ticks SET state='ended'
+             WHERE agent_id=?1 AND state='started'",
+            [agent_id],
+        )?)
+    }
+
+    /// End the active, freshly parked, or interrupted automation occurrence
+    /// for a node whose replacement process launched successfully. Respawn/
+    /// resume continuations keep their occurrence; only an explicitly fresh
+    /// session supersedes it.
     pub fn automation_supersede_agent(&self, agent_id: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(
-            "UPDATE automation_ticks SET state='superseded' WHERE agent_id=?1 AND state IN ('started','fresh_pending')",
+            "UPDATE automation_ticks SET state='superseded' WHERE agent_id=?1 AND state IN ('started','fresh_pending','interrupted')",
             [agent_id],
         )?;
         Ok(())
@@ -3792,6 +3828,26 @@ impl Store {
     /// Claim this exact snapshot before spawning. A stale ticker, paused schedule,
     /// changed policy or process restart must not replay the same occurrence.
     pub fn automation_claim_tick(&self, row: &AutomationRow) -> Result<bool> {
+        self.automation_claim_tick_with_agent(row, None)
+    }
+
+    /// Claim an occurrence and pre-link the agent identity that launch will
+    /// use. The identity is correlation, not proof that a PTY exists; if the
+    /// host dies anywhere between reservation and receipt, restart can still
+    /// distinguish the exact orphaned attempt or reattach its surviving shell.
+    pub fn automation_claim_tick_for_agent(
+        &self,
+        row: &AutomationRow,
+        agent_id: &str,
+    ) -> Result<bool> {
+        self.automation_claim_tick_with_agent(row, Some(agent_id))
+    }
+
+    fn automation_claim_tick_with_agent(
+        &self,
+        row: &AutomationRow,
+        agent_id: Option<&str>,
+    ) -> Result<bool> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let changed = tx.execute(
@@ -3807,9 +3863,9 @@ impl Store {
             return Ok(false);
         }
         let claimed = tx.execute(
-            "INSERT INTO automation_ticks(automation_id,due_at,idle_secs,on_approval) VALUES(?1,?2,?3,?4)
+            "INSERT INTO automation_ticks(automation_id,due_at,agent_id,idle_secs,on_approval) VALUES(?1,?2,?3,?4,?5)
              ON CONFLICT(automation_id,due_at) DO NOTHING",
-            (&row.0, &row.10, row.6, &row.7),
+            (&row.0, &row.10, agent_id, row.6, &row.7),
         )?;
         tx.commit()?;
         Ok(claimed == 1)
@@ -3820,7 +3876,7 @@ impl Store {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let changed = tx.execute(
-            "UPDATE automation_ticks SET agent_id=?3,state=CASE WHEN ?3 IS NULL THEN 'spawn_failed' ELSE 'started' END
+            "UPDATE automation_ticks SET agent_id=COALESCE(?3,agent_id),state=CASE WHEN ?3 IS NULL THEN 'spawn_failed' ELSE 'started' END
              WHERE automation_id=?1 AND due_at=?2 AND state='reserved'",(id,due,agent))?;
         anyhow::ensure!(
             changed == 1,
@@ -3849,10 +3905,45 @@ impl Store {
             .map_err(Into::into)
     }
 
+    /// Reserve a manually requested run before launch. Manual occurrences use
+    /// the unique preallocated agent id as their occurrence key; as with a
+    /// scheduled tick, the correlation must exist before the PTY can survive
+    /// a daemon/app crash.
+    pub fn automation_manual_reserved(
+        &self,
+        id: &str,
+        agent: &str,
+        idle_secs: i64,
+        on_approval: &str,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO automation_ticks(automation_id,due_at,state,agent_id,idle_secs,on_approval)
+             VALUES(?1,?2,'reserved',?3,?4,?5)",
+            (id, format!("manual:{agent}"), agent, idle_secs, on_approval),
+        )?;
+        Ok(())
+    }
+
+    /// Mark a manual reservation as failed before a valid PTY launch. Keep the
+    /// preallocated identity for audit: it is correlation state, not proof that
+    /// a process ever existed.
+    pub fn automation_manual_spawn_failed(&self, id: &str, agent: &str) -> Result<()> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE automation_ticks SET state='spawn_failed'
+             WHERE automation_id=?1 AND due_at=?2 AND agent_id=?3 AND state='reserved'",
+            (id, format!("manual:{agent}"), agent),
+        )?;
+        anyhow::ensure!(
+            changed == 1,
+            "Manual automation occurrence unavailable or already recorded"
+        );
+        Ok(())
+    }
+
     /// Record a manually started automation run and link it durably to its
-    /// agent. Scheduled occurrences already have a due timestamp; manual runs
-    /// use the unique agent id as their occurrence key so restart recovery can
-    /// restore the exact guardrails after daemon/app handover.
+    /// agent. New callers reserve before launch; the insert fallback keeps
+    /// older in-process callers/tests compatible without weakening exactly-once
+    /// receipt semantics.
     pub fn automation_manual_started(
         &self,
         id: &str,
@@ -3862,11 +3953,19 @@ impl Store {
     ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute(
-            "INSERT INTO automation_ticks(automation_id,due_at,state,agent_id,idle_secs,on_approval)
-             VALUES(?1,?2,'started',?3,?4,?5)",
-            (id, format!("manual:{agent}"), agent, idle_secs, on_approval),
+        let due = format!("manual:{agent}");
+        let receipted = tx.execute(
+            "UPDATE automation_ticks SET state='started'
+             WHERE automation_id=?1 AND due_at=?2 AND agent_id=?3 AND state='reserved'",
+            (id, &due, agent),
         )?;
+        if receipted == 0 {
+            tx.execute(
+                "INSERT INTO automation_ticks(automation_id,due_at,state,agent_id,idle_secs,on_approval)
+                 VALUES(?1,?2,'started',?3,?4,?5)",
+                (id, due, agent, idle_secs, on_approval),
+            )?;
+        }
         tx.execute(
             "UPDATE automations SET last_run_at = datetime('now'),
                 next_run_at = CASE WHEN interval_secs IS NULL OR next_run_at IS NULL THEN NULL
@@ -5469,6 +5568,285 @@ mod schedule_claim_tests {
             Some((0, "deny".to_string())),
             "restart recovery must use the guardrails captured when this run launched"
         );
+    }
+
+    #[test]
+    fn restart_interrupts_reserved_and_started_ticks_until_continuation() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            7,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE automations SET next_run_at='2020-01-01 00:00:00' WHERE id='a'",
+                [],
+            )
+            .unwrap();
+        let tick = db.automations_due().unwrap().pop().unwrap();
+        assert!(db.automation_claim_tick(&tick).unwrap());
+        db.automation_manual_started("a", "worker", 7, "deny")
+            .unwrap();
+
+        db.mark_all_exited().unwrap();
+
+        let conn = db.conn.lock().unwrap();
+        let reserved_state: String = conn
+            .query_row(
+                "SELECT state FROM automation_ticks WHERE due_at='2020-01-01 00:00:00'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let started_state: String = conn
+            .query_row(
+                "SELECT state FROM automation_ticks WHERE due_at='manual:worker'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        drop(conn);
+        assert_eq!(reserved_state, "interrupted");
+        assert_eq!(started_state, "interrupted");
+        assert_eq!(db.automation_id_for_agent("worker").unwrap(), None);
+        assert_eq!(db.automation_guardrails_for_agent("worker").unwrap(), None);
+
+        assert_eq!(db.automation_continue_agent("worker").unwrap(), 1);
+        assert_eq!(
+            db.automation_id_for_agent("worker").unwrap().as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            db.automation_guardrails_for_agent("worker").unwrap(),
+            Some((7, "deny".to_string()))
+        );
+        let conn = db.conn.lock().unwrap();
+        let reserved_state: String = conn
+            .query_row(
+                "SELECT state FROM automation_ticks WHERE due_at='2020-01-01 00:00:00'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(reserved_state, "interrupted");
+    }
+
+    #[test]
+    fn prelinked_claim_reactivates_after_crash_before_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            7,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE automations SET next_run_at='2020-01-01 00:00:00' WHERE id='a'",
+                [],
+            )
+            .unwrap();
+        let tick = db.automations_due().unwrap().pop().unwrap();
+        assert!(db.automation_claim_tick_for_agent(&tick, "worker").unwrap());
+
+        db.mark_all_exited().unwrap();
+        assert_eq!(db.automation_continue_agent("worker").unwrap(), 1);
+        assert_eq!(
+            db.automation_guardrails_for_agent("worker").unwrap(),
+            Some((7, "deny".to_string()))
+        );
+    }
+
+    #[test]
+    fn final_process_exit_ends_automation_once_and_restart_preserves_that_fact() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            7,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        db.automation_manual_started("a", "worker", 7, "deny")
+            .unwrap();
+
+        assert_eq!(db.automation_run_agent_exited("worker").unwrap(), 1);
+        assert_eq!(db.automation_run_agent_exited("worker").unwrap(), 0);
+        db.mark_all_exited().unwrap();
+
+        let state: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM automation_ticks WHERE due_at='manual:worker'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "ended");
+        assert_eq!(db.automation_id_for_agent("worker").unwrap(), None);
+        assert_eq!(db.automation_guardrails_for_agent("worker").unwrap(), None);
+
+        assert_eq!(db.automation_continue_agent("worker").unwrap(), 1);
+        assert_eq!(
+            db.automation_guardrails_for_agent("worker").unwrap(),
+            Some((7, "deny".to_string()))
+        );
+    }
+
+    #[test]
+    fn spawn_failed_receipt_is_terminal_across_restart_and_keeps_correlation() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            7,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE automations SET next_run_at='2020-01-01 00:00:00' WHERE id='a'",
+                [],
+            )
+            .unwrap();
+        let tick = db.automations_due().unwrap().pop().unwrap();
+        assert!(db.automation_claim_tick_for_agent(&tick, "worker").unwrap());
+        db.automation_record_tick("a", "2020-01-01 00:00:00", None)
+            .unwrap();
+
+        db.mark_all_exited().unwrap();
+        let conn = db.conn.lock().unwrap();
+        let (state, agent): (String, Option<String>) = conn
+            .query_row(
+                "SELECT state,agent_id FROM automation_ticks WHERE due_at='2020-01-01 00:00:00'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, "spawn_failed");
+        assert_eq!(agent.as_deref(), Some("worker"));
+    }
+
+    #[test]
+    fn pausing_a_schedule_does_not_retire_its_active_execution() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            7,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        db.automation_manual_started("a", "worker", 7, "deny")
+            .unwrap();
+
+        db.automation_paused("a").unwrap();
+
+        let row = db.automation_row("a").unwrap().unwrap();
+        assert!(row.10.is_none());
+        assert_eq!(
+            db.automation_guardrails_for_agent("worker").unwrap(),
+            Some((7, "deny".to_string()))
+        );
+        let state: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM automation_ticks WHERE due_at='manual:worker'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "started");
+    }
+
+    #[test]
+    fn restored_copy_disarms_schedule_and_interrupts_unfinished_ticks() {
+        let root = tempfile::tempdir().unwrap();
+        let source_db = Store::open(root.path()).unwrap();
+        source_db
+            .automation_created(
+                "a",
+                "review",
+                "check",
+                "codex",
+                None,
+                "supervised",
+                7,
+                "deny",
+                Some(60),
+            )
+            .unwrap();
+        source_db
+            .automation_manual_started("a", "worker", 7, "deny")
+            .unwrap();
+        source_db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO automation_ticks(automation_id,due_at) VALUES('a','2020-01-01 00:00:00')",
+                [],
+            )
+            .unwrap();
+        let snapshot = root.path().join("snapshot.db");
+        source_db.backup_database(&snapshot).unwrap();
+
+        let destination = tempfile::tempdir().unwrap();
+        Store::restore_database_snapshot(destination.path(), &snapshot).unwrap();
+        let restored = Store::open(destination.path()).unwrap();
+        assert!(restored.automation_row("a").unwrap().unwrap().10.is_none());
+        let conn = restored.conn.lock().unwrap();
+        let states: Vec<String> = conn
+            .prepare("SELECT state FROM automation_ticks ORDER BY due_at")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(states, vec!["interrupted", "interrupted"]);
     }
 
     #[test]
