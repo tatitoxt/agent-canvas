@@ -1041,10 +1041,6 @@ export class CanvasClient {
     return this.supportsConversationForkBeforeSeq;
   }
 
-  get conversationForkCheckpointEventSupported(): boolean {
-    return this.supportsConversationForkCheckpointEvent;
-  }
-
   private botRequests = new Map<string, (data: BotData | null, error: string | null) => void>();
   get allBoardBotRunsSupported(): boolean {
     return this.supportsAllBoardBotRuns;

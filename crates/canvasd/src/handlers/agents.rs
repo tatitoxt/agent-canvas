@@ -1636,16 +1636,28 @@ pub(crate) fn handle_fork_output(
     }
 }
 
+pub(crate) struct ForkConversationParams {
+    pub agent_id: String,
+    pub goal: Option<String>,
+    pub include_terminal: Option<bool>,
+    pub before_seq: Option<i64>,
+    pub checkpoint_event_id: Option<String>,
+    pub request_id: Option<String>,
+}
+
 pub(crate) fn handle_fork_conversation(
     state: &Arc<AppState>,
     send_control: &impl Fn(ServerMsg),
-    agent_id: String,
-    goal: Option<String>,
-    include_terminal: Option<bool>,
-    before_seq: Option<i64>,
-    checkpoint_event_id: Option<String>,
-    request_id: Option<String>,
+    params: ForkConversationParams,
 ) {
+    let ForkConversationParams {
+        agent_id,
+        goal,
+        include_terminal,
+        before_seq,
+        checkpoint_event_id,
+        request_id,
+    } = params;
     let finish = |success: bool,
                   forked_agent_id: Option<String>,
                   output: String,

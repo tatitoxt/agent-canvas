@@ -220,10 +220,6 @@ export class TauriCanvasClient {
     return true;
   }
 
-  get conversationForkCheckpointEventSupported(): boolean {
-    return true;
-  }
-
   get allBoardBotRunsSupported(): boolean {
     return true;
   }

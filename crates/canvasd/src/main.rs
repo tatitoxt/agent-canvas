@@ -3317,12 +3317,14 @@ fn handle_client_msg_scoped(
         } => handlers::agents::handle_fork_conversation(
             state,
             send_control,
-            agent_id,
-            goal,
-            include_terminal,
-            before_seq,
-            checkpoint_event_id,
-            request_id,
+            handlers::agents::ForkConversationParams {
+                agent_id,
+                goal,
+                include_terminal,
+                before_seq,
+                checkpoint_event_id,
+                request_id,
+            },
         ),
         ClientMsg::ArtifactCreate {
             board_id,
