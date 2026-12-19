@@ -8,10 +8,11 @@
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, Implementation, InitializeRequest, LoadSessionRequest,
-    NewSessionRequest, PermissionOption, PermissionOptionId, PermissionOptionKind, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    ResumeSessionRequest, SelectedPermissionOutcome, SessionId, SessionNotification, TextContent,
+    CancelNotification, ContentBlock, ForkSessionRequest, Implementation, InitializeRequest,
+    LoadSessionRequest, NewSessionRequest, PermissionOption, PermissionOptionId,
+    PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionId,
+    SessionNotification, TextContent,
 };
 use agent_client_protocol::{
     AcpAgent, Client, Error as AcpError, ErrorCode as AcpErrorCode, LineDirection,
@@ -371,6 +372,235 @@ async fn probe_exchange(
         .context("ACP exchange failed")?;
 
     Ok((exchange, capture))
+}
+
+/// Fork an ACP provider session in a short-lived capability-checked exchange.
+///
+/// The returned provider session id is then owned by the target runtime, which
+/// reopens it through the ordinary exact restore path. Keeping the fork as a
+/// pre-launch exchange lets spawn fail before registering a misleading agent
+/// when the provider cannot copy the session into the prepared worktree.
+pub fn fork_session_blocking(
+    command: &str,
+    cwd: &Path,
+    source_session_id: &str,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Result<String> {
+    ensure!(
+        !source_session_id.is_empty() && source_session_id.len() <= 512,
+        "ACP source session id is invalid"
+    );
+    let command = command.to_string();
+    let cwd = cwd.to_path_buf();
+    let source_session_id = source_session_id.to_string();
+    let env = env.to_vec();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("failed to create ACP fork runtime")?;
+        runtime.block_on(async move {
+            let forked = tokio::time::timeout(
+                timeout,
+                fork_session_inner(&command, &cwd, &source_session_id, &env),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("timed out forking ACP provider session"))??;
+            // A fork response alone is not enough evidence for Canvas: some
+            // adapters materialize the copy in their live process. Reopen it
+            // once from a fresh exchange before registering the target agent,
+            // so process-local copies fail cleanly instead of being labeled
+            // exact provider history.
+            tokio::time::timeout(
+                timeout,
+                validate_forked_session_inner(&command, &cwd, &forked, &env),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("timed out validating the forked ACP session"))??;
+            Ok(forked)
+        })
+    })
+    .join()
+    .map_err(|_| anyhow::anyhow!("ACP fork worker panicked"))?
+}
+
+async fn fork_session_inner(
+    command: &str,
+    cwd: &Path,
+    source_session_id: &str,
+    env: &[(String, String)],
+) -> Result<String> {
+    let stderr_buffer = Arc::new(Mutex::new(Vec::new()));
+    let debug_buffer = Arc::clone(&stderr_buffer);
+    let agent = acp_agent_with_env(command, env)?.with_debug(move |line, direction| {
+        if direction == LineDirection::Stderr {
+            if let Ok(mut buffer) = debug_buffer.lock() {
+                push_stderr_tail(&mut buffer, line.as_bytes());
+                push_stderr_tail(&mut buffer, b"\n");
+            }
+        }
+    });
+    let cwd = if cwd.is_absolute() {
+        cwd.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(cwd)
+    };
+    let cwd = std::fs::canonicalize(cwd).context("cannot resolve ACP fork working directory")?;
+    ensure!(
+        cwd.is_dir(),
+        "ACP fork cwd {} is not a directory",
+        cwd.display()
+    );
+    let source_session_id = SessionId::new(source_session_id);
+    let result = Client
+        .v1()
+        .on_receive_notification(
+            async move |_notification: SessionNotification, _connection| Ok(()),
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_with(agent, async move |connection| {
+            let initialize = connection
+                .send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(
+                    Implementation::new("agent-canvas-acp-fork", env!("CARGO_PKG_VERSION")),
+                ))
+                .block_task()
+                .await?;
+            if initialize.protocol_version != ProtocolVersion::V1 {
+                return Err(acp_internal(format!(
+                    "ACP agent negotiated unsupported protocol {}",
+                    initialize.protocol_version
+                )));
+            }
+            if initialize
+                .agent_capabilities
+                .session_capabilities
+                .fork
+                .is_none()
+            {
+                return Err(acp_internal(
+                    "ACP agent does not advertise sessionCapabilities.fork",
+                ));
+            }
+            let response = connection
+                .send_request(ForkSessionRequest::new(source_session_id, cwd.clone()))
+                .block_task()
+                .await?;
+            Ok(response.session_id.0.to_string())
+        })
+        .await;
+    match result {
+        Ok(session_id) => {
+            ensure!(
+                !session_id.is_empty() && session_id.len() <= 512,
+                "ACP agent returned an invalid forked session id"
+            );
+            Ok(session_id)
+        }
+        Err(error) => {
+            let stderr_tail = stderr_buffer
+                .lock()
+                .map(|buffer| String::from_utf8_lossy(&buffer).to_string())
+                .unwrap_or_default();
+            if stderr_tail.is_empty() {
+                Err(error).context("ACP session fork failed")
+            } else {
+                Err(error).context(format!(
+                    "ACP session fork failed; agent stderr tail: {stderr_tail}"
+                ))
+            }
+        }
+    }
+}
+
+async fn validate_forked_session_inner(
+    command: &str,
+    cwd: &Path,
+    session_id: &str,
+    env: &[(String, String)],
+) -> Result<()> {
+    let stderr_buffer = Arc::new(Mutex::new(Vec::new()));
+    let debug_buffer = Arc::clone(&stderr_buffer);
+    let agent = acp_agent_with_env(command, env)?.with_debug(move |line, direction| {
+        if direction == LineDirection::Stderr {
+            if let Ok(mut buffer) = debug_buffer.lock() {
+                push_stderr_tail(&mut buffer, line.as_bytes());
+                push_stderr_tail(&mut buffer, b"\n");
+            }
+        }
+    });
+    let session_id = SessionId::new(session_id);
+    let cwd = if cwd.is_absolute() {
+        cwd.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(cwd)
+    };
+    let cwd = std::fs::canonicalize(cwd)
+        .context("cannot resolve forked ACP validation working directory")?;
+    ensure!(
+        cwd.is_dir(),
+        "forked ACP validation cwd {} is not a directory",
+        cwd.display()
+    );
+    let result = Client
+        .v1()
+        .on_receive_notification(
+            async move |_notification: SessionNotification, _connection| Ok(()),
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_with(agent, async move |connection| {
+            let initialize = connection
+                .send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(
+                    Implementation::new(
+                        "agent-canvas-acp-fork-validation",
+                        env!("CARGO_PKG_VERSION"),
+                    ),
+                ))
+                .block_task()
+                .await?;
+            if initialize.protocol_version != ProtocolVersion::V1 {
+                return Err(acp_internal(format!(
+                    "ACP agent negotiated unsupported protocol {}",
+                    initialize.protocol_version
+                )));
+            }
+            if initialize
+                .agent_capabilities
+                .session_capabilities
+                .resume
+                .is_some()
+            {
+                connection
+                    .send_request(ResumeSessionRequest::new(session_id, cwd.clone()))
+                    .block_task()
+                    .await?;
+                return Ok(());
+            }
+            if initialize.agent_capabilities.load_session {
+                connection
+                    .send_request(LoadSessionRequest::new(session_id, cwd.clone()))
+                    .block_task()
+                    .await?;
+                return Ok(());
+            }
+            Err(acp_internal(
+                "ACP agent forks sessions but advertises neither resume nor load for validation",
+            ))
+        })
+        .await;
+    result.map_err(|error| {
+        let stderr_tail = stderr_buffer
+            .lock()
+            .map(|buffer| String::from_utf8_lossy(&buffer).to_string())
+            .unwrap_or_default();
+        if stderr_tail.is_empty() {
+            anyhow::Error::new(error).context("forked ACP session did not survive a fresh restore")
+        } else {
+            anyhow::Error::new(error).context(format!(
+                "forked ACP session did not survive a fresh restore; agent stderr tail: {stderr_tail}"
+            ))
+        }
+    })
 }
 
 async fn probe_inner(options: &AcpProbeOptions) -> Result<AcpProbeReport> {

@@ -147,6 +147,74 @@ pub fn render_conversation_fork_seed(
     }
 }
 
+/// Whether a durable checkpoint cutoff still represents the latest finished
+/// conversation boundary. Provider-native fork copies the provider's current
+/// latest position, so it is honest only for this case; older checkpoints use
+/// the explicit seed instead.
+pub fn conversation_checkpoint_is_latest(
+    store: &Store,
+    agent_id: &str,
+    before_seq: Option<i64>,
+) -> Result<bool> {
+    let Some(before_seq) = before_seq else {
+        return Ok(true);
+    };
+    Ok(!store.thread_has_conversation_event_at_or_after_scoped(agent_id, before_seq)?)
+}
+
+/// Whether the durable thread proves at least one completed model turn. ACP
+/// `model_message` rows are committed when the turn closes, unlike streaming
+/// drafts, so this is the conservative boundary required for provider-native
+/// latest-state forking.
+pub fn conversation_has_finished_turn(store: &Store, agent_id: &str) -> Result<bool> {
+    store.thread_has_model_message_scoped(agent_id)
+}
+
+/// Resolve the provider session that can be copied exactly, or `None` when the
+/// honest path is the visible context seed. The caller supplies live runtime
+/// facts; durable checkpoint/session validation stays inside this module so the
+/// daemon and desktop shell cannot drift into different fork semantics. The
+/// caller must hold the live input boundary before invoking this validation.
+pub fn exact_provider_fork_source_session(
+    store: &Store,
+    agent_id: &str,
+    before_seq: Option<i64>,
+    fork_capable: bool,
+    live_session_id: Option<&str>,
+) -> Result<Option<String>> {
+    if !fork_capable
+        || !conversation_checkpoint_is_latest(store, agent_id, before_seq)?
+        || !conversation_has_finished_turn(store, agent_id)?
+    {
+        return Ok(None);
+    }
+    Ok(store
+        .agent_session(agent_id)?
+        .filter(|session| {
+            session.provider == "acp"
+                && session.adapter_version == 1
+                && session.session_id.is_some()
+                && session.session_id.as_deref() == live_session_id
+        })
+        .and_then(|session| session.session_id))
+}
+
+/// First operator prompt for an exact provider fork. Unlike the fallback seed
+/// this is not a serialized history substitute: the provider already owns the
+/// copied conversation, so the prompt only explains the copied-worktree
+/// boundary and carries the operator's goal.
+pub fn render_exact_conversation_fork_prompt(goal: &str) -> String {
+    let goal = cap_bytes(&flatten(goal), MAX_GOAL_BYTES);
+    let goal = if goal.is_empty() {
+        "Continue the work from this context.".to_string()
+    } else {
+        goal
+    };
+    format!(
+        "Canvas forked the prior provider session exactly into this copied worktree. The original thread and worktree are unchanged. Operator goal: {goal}"
+    )
+}
+
 /// Build the seed from the source agent's durable thread plus an optional
 /// terminal excerpt supplied by the process owner. Only user/model message
 /// events are copied. System envelopes, memory, receipts, approvals and tool
@@ -291,6 +359,90 @@ mod tests {
         assert!(error
             .to_string()
             .contains("selected conversation checkpoint is no longer available"));
+    }
+
+    #[test]
+    fn exact_provider_fork_requires_latest_finished_live_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".canvas")).unwrap();
+        let store = Store::open(&dir.path().join(".canvas")).unwrap();
+        store
+            .agent_spawned(
+                "agent-fork",
+                "Agent",
+                "acp:fixture",
+                ".canvas-worktrees/agent-fork",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        for (kind, body) in [
+            ("operator_input", "first question"),
+            ("model_message", "first answer"),
+            ("operator_input", "later question"),
+        ] {
+            store
+                .append_thread_event("agent-fork", kind, "test", body, None, json!({}))
+                .unwrap();
+        }
+        store
+            .set_agent_session(
+                "agent-fork",
+                &crate::cli_session::SessionDescriptor {
+                    provider: "acp".into(),
+                    adapter_version: 1,
+                    session_id: Some("provider-session".into()),
+                    strategy: "acp-v1".into(),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            exact_provider_fork_source_session(
+                &store,
+                "agent-fork",
+                None,
+                true,
+                Some("provider-session")
+            )
+            .unwrap(),
+            Some("provider-session".to_string())
+        );
+        assert_eq!(
+            exact_provider_fork_source_session(
+                &store,
+                "agent-fork",
+                Some(3),
+                true,
+                Some("provider-session")
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            exact_provider_fork_source_session(
+                &store,
+                "agent-fork",
+                None,
+                false,
+                Some("provider-session")
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            exact_provider_fork_source_session(
+                &store,
+                "agent-fork",
+                None,
+                true,
+                Some("other-session")
+            )
+            .unwrap(),
+            None
+        );
     }
 
     #[test]

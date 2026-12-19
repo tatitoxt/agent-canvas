@@ -97,6 +97,10 @@ enum SessionPhase {
 struct SharedSessionState {
     phase: SessionPhase,
     prompt_active: bool,
+    fork_capable: bool,
+    exact_fork_active: bool,
+    pending_durable_turns: usize,
+    provider_session_id: Option<String>,
 }
 
 impl SharedSessionState {
@@ -104,6 +108,10 @@ impl SharedSessionState {
         Self {
             phase: SessionPhase::Starting,
             prompt_active: false,
+            fork_capable: false,
+            exact_fork_active: false,
+            pending_durable_turns: 0,
+            provider_session_id: None,
         }
     }
 }
@@ -166,6 +174,19 @@ impl Drop for ServiceInner {
 #[derive(Clone)]
 pub struct AcpConversationService {
     inner: Arc<ServiceInner>,
+}
+
+/// RAII hold that keeps an ACP conversation at a finished boundary while a
+/// provider-native fork copies its latest session state.
+pub struct ExactForkHold {
+    service: AcpConversationService,
+    agent_id: String,
+}
+
+impl Drop for ExactForkHold {
+    fn drop(&mut self) {
+        self.service.finish_exact_fork(&self.agent_id);
+    }
 }
 
 impl AcpConversationService {
@@ -244,6 +265,10 @@ impl AcpConversationService {
                 !state.prompt_active,
                 "an ACP prompt is already active for {agent_id}"
             );
+            ensure!(
+                !state.exact_fork_active,
+                "an exact provider fork is in progress for {agent_id}"
+            );
             state.prompt_active = true;
         }
         let sent = self.inner.messages.send(ActorMsg::Prompt {
@@ -290,6 +315,58 @@ impl AcpConversationService {
                 decision,
             })
             .map_err(|_| anyhow::anyhow!("ACP conversation service is closed"))
+    }
+
+    pub fn fork_capable(&self, agent_id: &str) -> bool {
+        self.inner
+            .states
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .is_some_and(|state| state.fork_capable)
+    }
+
+    pub fn provider_session_id(&self, agent_id: &str) -> Option<String> {
+        self.inner
+            .states
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .and_then(|state| state.provider_session_id.clone())
+    }
+
+    /// Hold the source conversation at a stable finished boundary while the
+    /// provider copies its current session. Without this hold an operator
+    /// prompt can slip between the eligibility check and `session/fork`, making
+    /// the copy newer than the checkpoint Canvas validated.
+    pub fn try_begin_exact_fork(&self, agent_id: &str) -> Option<ExactForkHold> {
+        let mut states = self.inner.states.lock().unwrap();
+        let state = states.get_mut(agent_id)?;
+        if state.phase == SessionPhase::Closing
+            || state.prompt_active
+            || state.exact_fork_active
+            || state.pending_durable_turns > 0
+        {
+            return None;
+        }
+        state.exact_fork_active = true;
+        drop(states);
+        Some(ExactForkHold {
+            service: self.clone(),
+            agent_id: agent_id.to_string(),
+        })
+    }
+
+    fn finish_exact_fork(&self, agent_id: &str) {
+        if let Some(state) = self.inner.states.lock().unwrap().get_mut(agent_id) {
+            state.exact_fork_active = false;
+        }
+    }
+
+    pub(crate) fn mark_turn_durable(&self, agent_id: &str) {
+        if let Some(state) = self.inner.states.lock().unwrap().get_mut(agent_id) {
+            state.pending_durable_turns = state.pending_durable_turns.saturating_sub(1);
+        }
     }
 
     pub fn shutdown_session(&self, agent_id: &str) -> Result<()> {
@@ -375,9 +452,28 @@ impl Actor {
         }
     }
 
+    fn set_fork_capable(&self, agent_id: &str, capable: bool) {
+        if let Some(state) = self.states.lock().unwrap().get_mut(agent_id) {
+            state.fork_capable = capable;
+        }
+    }
+
+    fn set_provider_session_id(&self, agent_id: &str, session_id: &str) {
+        if let Some(state) = self.states.lock().unwrap().get_mut(agent_id) {
+            state.provider_session_id = Some(session_id.to_string());
+        }
+    }
+
     fn clear_prompt(&self, agent_id: &str) {
         if let Some(state) = self.states.lock().unwrap().get_mut(agent_id) {
             state.prompt_active = false;
+        }
+    }
+
+    fn finish_prompt_state(&self, agent_id: &str) {
+        if let Some(state) = self.states.lock().unwrap().get_mut(agent_id) {
+            state.prompt_active = false;
+            state.pending_durable_turns += 1;
         }
     }
 
@@ -402,7 +498,7 @@ impl Actor {
         let drafts = active
             .projection
             .finish(stop_reason.as_deref(), error.as_deref());
-        self.clear_prompt(agent_id);
+        self.finish_prompt_state(agent_id);
         self.emit(AcpConversationEvent::TurnCompleted {
             agent_id: agent_id.to_string(),
             request_id: active.request_id,
@@ -449,6 +545,12 @@ impl Actor {
                 agent_info,
             } => {
                 self.set_running(agent_id);
+                let fork_capable = agent_capabilities
+                    .get("sessionCapabilities")
+                    .and_then(|capabilities| capabilities.get("fork"))
+                    .is_some_and(|fork| !fork.is_null());
+                self.set_fork_capable(agent_id, fork_capable);
+                self.set_provider_session_id(agent_id, &session_id);
                 self.emit(AcpConversationEvent::SessionStarted {
                     agent_id: agent_id.to_string(),
                     session_id,
@@ -645,7 +747,7 @@ async fn run_actor(
                         }
                     }
                 } else {
-                    actor.clear_prompt(&agent_id);
+                    actor.finish_prompt_state(&agent_id);
                     let projection = AcpTurnProjection::new();
                     let error =
                         "ACP conversation closed before the prompt reached the runtime".to_string();
@@ -976,6 +1078,37 @@ for line in sys.stdin:
         assert_eq!(stop_reason.as_deref(), Some("cancelled"));
         assert!(drafts.iter().any(|draft| draft.kind == "turn_status"));
         assert!(!service.has_session("missing"));
+    }
+
+    #[test]
+    fn exact_fork_hold_rejects_prompts_until_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = prompt_agent(dir.path());
+        let (service, rx) = acp_conversation_service().unwrap();
+        service.start_session(start(dir.path(), agent)).unwrap();
+        wait_for_start(&rx);
+
+        let hold = service.try_begin_exact_fork("agent-1").unwrap();
+        assert!(service.try_begin_exact_fork("agent-1").is_none());
+        let rejected = service.send_prompt("agent-1", "hello", None).unwrap_err();
+        assert!(rejected
+            .to_string()
+            .contains("exact provider fork is in progress"));
+        drop(hold);
+
+        service
+            .send_prompt("agent-1", "hello", Some("req-after-fork".to_string()))
+            .unwrap();
+        loop {
+            if let AcpConversationEvent::TurnCompleted { request_id, .. } = next_event(&rx) {
+                assert_eq!(request_id.as_deref(), Some("req-after-fork"));
+                break;
+            }
+        }
+        assert!(service.try_begin_exact_fork("agent-1").is_none());
+        service.mark_turn_durable("agent-1");
+        assert!(service.try_begin_exact_fork("agent-1").is_some());
+        service.shutdown_session("agent-1").unwrap();
     }
 
     #[test]

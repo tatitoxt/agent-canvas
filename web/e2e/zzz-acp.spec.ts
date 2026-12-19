@@ -149,8 +149,8 @@ test("conversation fork seeds durable context into a copied ACP worktree", async
   await review.getByRole("button", { name: "fork conversation" }).click();
   const dialog = page.getByRole("dialog", { name: "Fork conversation" });
   await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText("Fallback context seed");
-  await expect(dialog).toContainText("memory and setup envelopes excluded");
+  await expect(dialog).toContainText("visible seed otherwise");
+  await expect(dialog).toContainText("excludes memory and setup envelopes");
   const checkpoint = dialog.getByLabel(/context checkpoint/i);
   await expect(checkpoint.locator("option")).toHaveCount(2, { timeout: 8_000 });
   await checkpoint.selectOption({ index: 1 });
@@ -189,6 +189,63 @@ test("conversation fork seeds durable context into a copied ACP worktree", async
   expect(readFileSync(resolve(repo, ".canvas-worktrees", forkedId!, "fork-context.txt"), "utf8")).toBe("copy me into the fork\n");
   expect(readFileSync(resolve(sourceWorktree, "fork-context.txt"), "utf8")).toBe("copy me into the fork\n");
   await forkCard.screenshot({ path: info.outputPath("conversation-fork-thread.png") });
+});
+
+test("conversation fork uses exact provider history when the capability is advertised", async ({ page }, info) => {
+  const { port, token, repo } = await boot(page);
+  const name = `acp-exact-fork-${Date.now()}`;
+  const agentId = await spawnAcpAgent(port, token, name, "acp:acp-exact-fixture");
+  const sourceWorktree = resolve(repo, ".canvas-worktrees", agentId);
+  writeFileSync(resolve(sourceWorktree, "exact-fork-context.txt"), "copy exact context file\n");
+
+  const sourceCard = page.locator(`.react-flow__node[data-id="${agentId}"] .agent-card`);
+  await expect(sourceCard).toBeVisible({ timeout: 10_000 });
+  await sourceCard.getByRole("button", { name: "Chat", exact: true }).click();
+  await sourceCard.getByLabel(`Message ${name}`).fill("exact browser seed question");
+  await sourceCard.getByRole("button", { name: "Send message" }).click();
+  await expect(sourceCard.getByRole("log")).toContainText("fixture reply: exact browser seed question", { timeout: 8_000 });
+
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Source Control to canvas" }).click();
+  const sourceControl = page.locator(".react-flow__node[data-id='panel-sc']");
+  await expect(sourceControl).toBeVisible();
+  await expect(sourceControl).toContainText("exact-fork-context.txt", { timeout: 8_000 });
+  await sourceControl.getByRole("button", { name: "review diff" }).click();
+
+  const review = page.locator(".react-flow__node[data-id='panel-review']");
+  await expect(review).toBeVisible();
+  await review.getByRole("button", { name: "fork conversation" }).click();
+  const dialog = page.getByRole("dialog", { name: "Fork conversation" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("Exact copy when the provider supports it");
+  await expect(dialog).toContainText("not replayed as old Canvas messages");
+  await dialog.getByLabel(/what should the fork do/i).fill("continue with exact history");
+  await dialog.getByRole("button", { name: "fork conversation" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".glass-pill").filter({ hasText: "conversation with exact provider history" })).toBeVisible({ timeout: 15_000 });
+
+  let forkedId: string | undefined;
+  await expect.poll(async () => {
+    const agentIds = await page.locator(".react-flow__node[data-id]").evaluateAll((nodes) =>
+      nodes
+        .filter((node) => node.querySelector(".agent-card"))
+        .map((node) => node.getAttribute("data-id"))
+        .filter((id): id is string => Boolean(id))
+    );
+    forkedId = agentIds.find((id) => id !== agentId && !id.startsWith("panel-"));
+    return forkedId;
+  }, { timeout: 8_000 }).not.toBeUndefined();
+  expect(forkedId).toBeTruthy();
+  const forkCard = page.locator(`.react-flow__node[data-id="${forkedId}"] .agent-card`);
+  await expect(forkCard).toBeVisible({ timeout: 10_000 });
+  await forkCard.getByRole("button", { name: "Chat", exact: true }).click();
+  const forkLog = forkCard.getByRole("log");
+  await expect(forkLog).toContainText("Canvas forked the prior provider session exactly", { timeout: 15_000 });
+  await expect(forkLog).toContainText("exact history visible: exact browser seed question", { timeout: 15_000 });
+  await expect(forkLog).not.toContainText("Durable conversation excerpt");
+  await expect(sourceCard.getByRole("log")).not.toContainText("continue with exact history");
+  expect(readFileSync(resolve(repo, ".canvas-worktrees", forkedId!, "exact-fork-context.txt"), "utf8")).toBe("copy exact context file\n");
+  await forkCard.screenshot({ path: info.outputPath("conversation-fork-exact-thread.png") });
 });
 
 test("ACP fresh sessions stay available when the provider cannot restore", async ({ page }, info) => {

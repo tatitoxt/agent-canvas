@@ -885,6 +885,7 @@ fn spawn_agent(
         bot_reservation_trusted,
         plan_launch,
         false,
+        None,
     )
 }
 
@@ -903,6 +904,7 @@ fn spawn_agent_preallocated(
     account_id: Option<&str>,
     initial_input: Option<&str>,
     automation: Option<(u64, bool)>,
+    acp_fork_source_session_id: Option<&str>,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
     spawn_agent_inner(
         state,
@@ -924,6 +926,7 @@ fn spawn_agent_preallocated(
         false,
         false,
         false,
+        acp_fork_source_session_id,
     )
 }
 
@@ -958,6 +961,7 @@ fn spawn_agent_inner(
     bot_reservation_trusted: bool,
     plan_launch: bool,
     restore_provider_session: bool,
+    acp_fork_source_session_id: Option<&str>,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
     // Bot reservations are operator-owned launch state. Even if an
     // untrusted caller smuggles a reservation id into a lower layer, it is
@@ -1405,9 +1409,10 @@ fn spawn_agent_inner(
                 exit_tx.clone(),
                 &pty_env,
                 acp_session_id.clone(),
+                None,
             )
         } else if let Some(preallocated_id) = preallocated_id {
-            state.agents.spawn_with_id(
+            state.agents.spawn_with_id_and_acp_session(
                 preallocated_id,
                 name,
                 &cmd_attempt,
@@ -1417,6 +1422,8 @@ fn spawn_agent_inner(
                 out_tx.clone(),
                 exit_tx.clone(),
                 &pty_env,
+                None,
+                acp_fork_source_session_id.map(str::to_string),
             )
         } else {
             state.agents.spawn(
@@ -1613,6 +1620,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         false,
         false,
         true,
+        None,
     )?;
     canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
     let _ = state.store.bot_run_agent_restarted(&id);
@@ -3514,6 +3522,7 @@ fn run_automation_row(
         false,
         false,
         false,
+        None,
     ) {
         Ok((agent_id, run_board, ready)) => {
             let receipt = match &due {

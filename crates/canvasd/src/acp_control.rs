@@ -287,6 +287,9 @@ fn handle_event(
                 .collect::<Vec<_>>();
             match store.append_thread_events(&agent_id, &drafts) {
                 Ok(_) => {
+                    if let Some(agents) = agents.upgrade() {
+                        agents.acp_mark_turn_durable(&agent_id);
+                    }
                     emit(ServerMsg::ThreadChanged {
                         agent_id: agent_id.clone(),
                     });

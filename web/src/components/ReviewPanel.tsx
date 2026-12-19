@@ -238,7 +238,7 @@ export function ReviewPanel() {
             </button>
             <button
               className="cv-mini-btn"
-              title={`fork ${selected.name}'s conversation into a copied worktree with an explicit context seed`}
+              title={`fork ${selected.name}'s conversation into a copied worktree; exact provider history when supported, visible seed otherwise`}
               disabled={forkPending}
               onClick={() => setConversationForkOpen(true)}
             >
