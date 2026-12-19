@@ -411,7 +411,7 @@ export const Topbar = memo(function Topbar({
                 <span style={{ flex: 1 }}>This Mac</span>
                 <span aria-hidden="true" style={{ color: "var(--cv-done)", fontSize: "var(--cv-text-xs)" }}>✓</span>
               </div>
-              {row("bot", "Phone", "pair a device in Settings", () => {
+              {row("phone", "Phone", "pair a device in Settings", () => {
                 useBoard.getState().requestSettingsSection("mobile");
                 onNav("settings");
               })}
