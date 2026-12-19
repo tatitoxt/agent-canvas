@@ -953,14 +953,15 @@ describe("CanvasClient git ship", () => {
   });
 
   it("sends a correlated conversation fork request and resolves its matching result", async () => {
-    const { client, socket } = createClient(["conversation_fork"]);
-    const forked = client.forkConversation("agent-a", "continue carefully", true);
+    const { client, socket } = createClient(["conversation_fork", "conversation_fork_before_seq"]);
+    const forked = client.forkConversation("agent-a", "continue carefully", true, 7);
     const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id?: string };
     expect(request).toMatchObject({
       cmd: "fork_conversation",
       agent_id: "agent-a",
       goal: "continue carefully",
       include_terminal: true,
+      before_seq: 7,
     });
     expect(request.request_id).toBeTruthy();
 
@@ -982,6 +983,12 @@ describe("CanvasClient git ship", () => {
   it("rejects conversation fork before sending when the daemon does not advertise it", async () => {
     const { client, socket } = createClient([]);
     await expect(client.forkConversation("agent-a", "continue", true)).rejects.toThrow("does not support conversation fork");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+
+  it("rejects checkpointed conversation fork when the daemon cannot pin the cutoff", async () => {
+    const { client, socket } = createClient(["conversation_fork"]);
+    await expect(client.forkConversation("agent-a", "continue", true, 7)).rejects.toThrow("cannot pin a conversation checkpoint");
     expect(socket.send).not.toHaveBeenCalled();
   });
 });

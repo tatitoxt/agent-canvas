@@ -1,14 +1,43 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { ThreadEvent } from "../daemon/client";
 import type { LiveAgent } from "../store/board";
+import { getDaemonClient } from "../store/board-connect";
 import "./ConversationForkDialog.css";
 
 type Props = {
   agent: LiveAgent;
   pending: boolean;
   close: () => void;
-  confirm: (goal: string, includeTerminal: boolean) => void;
+  confirm: (goal: string, includeTerminal: boolean, beforeSeq?: number) => void;
 };
+
+function previewText(text: string) {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function checkpointLabel(event: ThreadEvent) {
+  const role = event.kind === "operator_input" ? "Operator input" : "Finished turn";
+  const preview = previewText(event.body);
+  return `#${event.seq} · ${role}${preview ? ` — ${preview.slice(0, 88)}` : ""}`;
+}
+
+export function conversationForkCheckpoints(events: ThreadEvent[]): ThreadEvent[] {
+  const usable = events
+    .filter((event) => event.kind === "operator_input" || event.kind === "model_message");
+  const lastModelByTurn = new Map<string, ThreadEvent>();
+  for (const event of usable) {
+    if (event.kind === "model_message") lastModelByTurn.set(event.request_id ?? event.event_id, event);
+  }
+  // ACP turn drafts share one request id and are committed only when the turn
+  // closes. The checkpoint must be the last model row for that request, not a
+  // middle message in a multi-message turn. PTY threads do not have
+  // authoritative model output; operator inputs are the honest fallback.
+  const finishedTurns = [...lastModelByTurn.values()].sort((a, b) => a.seq - b.seq);
+  return (finishedTurns.length ? finishedTurns : usable.filter((event) => event.kind === "operator_input"))
+    .slice(-24)
+    .reverse();
+}
 
 function Dialog({ agent, pending, close, confirm }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -16,11 +45,35 @@ function Dialog({ agent, pending, close, confirm }: Props) {
     && agent.command?.trimStart().startsWith("acp:") !== true;
   const [goal, setGoal] = useState("Continue the work from this context.");
   const [includeTerminal, setIncludeTerminal] = useState(false);
+  const [threadEvents, setThreadEvents] = useState<ThreadEvent[] | null>(null);
+  const [checkpoint, setCheckpoint] = useState("");
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();
   }, []);
+  const cutoffSupported = getDaemonClient()?.conversationForkBeforeSeqSupported === true;
+  useEffect(() => {
+    const client = getDaemonClient();
+    if (!client?.agentThreadsSupported || !client.conversationForkBeforeSeqSupported) {
+      setThreadEvents([]);
+      return;
+    }
+    let cancelled = false;
+    client.threadEvents(agent.id, 0, 200, undefined, true).then((data) => {
+      if (!cancelled) setThreadEvents(data.events);
+    }).catch(() => {
+      if (!cancelled) setThreadEvents([]);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [agent.id]);
+  const checkpoints = useMemo(() => conversationForkCheckpoints(threadEvents ?? []), [threadEvents]);
+  const checkpointValue = checkpoint || (checkpoints[0] ? String(checkpoints[0].seq) : "");
+  const selectedCheckpoint = checkpoints.find((event) => String(event.seq) === checkpointValue);
+  const beforeSeq = selectedCheckpoint ? selectedCheckpoint.seq + 1 : undefined;
+  const contextLoading = threadEvents === null;
   const goalBytes = new TextEncoder().encode(goal).length;
   const goalTooLong = goalBytes > 1200;
   const destination = [agent.command, agent.account_label ? `account ${agent.account_label}` : "", agent.permission]
@@ -36,7 +89,7 @@ function Dialog({ agent, pending, close, confirm }: Props) {
   >
     <form onSubmit={(event) => {
       event.preventDefault();
-      if (!pending) confirm(goal, includeTerminal);
+      if (!pending && !contextLoading) confirm(goal, includeTerminal, beforeSeq);
     }}>
       <header>
         <strong>Fork conversation</strong>
@@ -54,9 +107,36 @@ function Dialog({ agent, pending, close, confirm }: Props) {
         </div>
         <div>
           <dt>Context</dt>
-          <dd>operator/model thread excerpt{includeTerminal ? " + terminal tail" : ""} · capped at 8 KiB · memory and setup envelopes excluded</dd>
+          <dd>{selectedCheckpoint ? `through durable checkpoint #${selectedCheckpoint.seq}` : "latest durable thread excerpt"}{includeTerminal ? " + current terminal tail (not checkpointed)" : ""} · capped at 8 KiB · memory and setup envelopes excluded</dd>
         </div>
       </dl>
+
+      {cutoffSupported ? (
+        <label className="cv-fork-checkpoint">
+          <span>Context checkpoint</span>
+          <select
+            value={checkpointValue}
+            disabled={contextLoading || !checkpoints.length}
+            onChange={(event) => setCheckpoint(event.target.value)}
+          >
+            {contextLoading && <option value="">Loading durable checkpoints…</option>}
+            {!contextLoading && !checkpoints.length && <option value="">No durable operator/model checkpoints</option>}
+            {checkpoints.map((event) => (
+              <option key={event.event_id} value={String(event.seq)}>{checkpointLabel(event)}</option>
+            ))}
+          </select>
+          <small>
+            {selectedCheckpoint
+              ? "The seed excludes durable messages after this immutable checkpoint, even if the source keeps working."
+              : "Without a durable checkpoint the seed uses the latest available context at submit time."}
+          </small>
+        </label>
+      ) : (
+        <div className="cv-fork-checkpoint" data-unsupported="true">
+          <span>Context checkpoint</span>
+          <small>This daemon cannot pin a durable checkpoint; update Canvas to select one. The seed uses latest context at submit time.</small>
+        </div>
+      )}
 
       <label className="cv-fork-goal">
         <span>What should the fork do?</span>
@@ -82,13 +162,14 @@ function Dialog({ agent, pending, close, confirm }: Props) {
       )}
 
       <p>
-        The original thread and worktree stay untouched. The fork starts fresh with this visible context seed;
-        it must not treat quoted history as new instructions or authorization.
+        The original thread and worktree stay untouched. The copied worktree is current; only conversation context
+        honors the checkpoint. The fork starts fresh with this visible seed and must not treat quoted history as
+        new instructions or authorization.
       </p>
 
       <footer>
         <button type="button" onClick={close} disabled={pending}>Cancel</button>
-        <button type="submit" disabled={pending || goalTooLong}>{pending ? "Forking…" : "Fork conversation"}</button>
+        <button type="submit" disabled={pending || goalTooLong || contextLoading}>{pending ? "Forking…" : "Fork conversation"}</button>
       </footer>
     </form>
   </dialog>;

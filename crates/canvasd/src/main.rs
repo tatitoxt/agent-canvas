@@ -3303,6 +3303,7 @@ fn handle_client_msg_scoped(
             agent_id,
             goal,
             include_terminal,
+            before_seq,
             request_id,
         } => handlers::agents::handle_fork_conversation(
             state,
@@ -3310,6 +3311,7 @@ fn handle_client_msg_scoped(
             agent_id,
             goal,
             include_terminal,
+            before_seq,
             request_id,
         ),
         ClientMsg::ArtifactCreate {

@@ -415,6 +415,11 @@ pub enum ClientMsg {
         goal: Option<String>,
         #[serde(default)]
         include_terminal: Option<bool>,
+        /// Immutable durable sequence cutoff. Events with seq lower than this
+        /// bound may seed the fork; omitting it preserves the latest-tail
+        /// compatibility behavior for older clients.
+        #[serde(default)]
+        before_seq: Option<i64>,
         #[serde(default)]
         request_id: Option<String>,
     },

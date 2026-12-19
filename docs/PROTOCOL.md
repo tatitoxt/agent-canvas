@@ -407,6 +407,21 @@ daemon_restart`) rather than silently deleting or rewriting the original
 request. Permission ids are runtime-local, so reconciliation only pairs a
 resolution that occurs after its matching request inside the same thread.
 
+Conversation fork is an explicit fallback rather than exact provider-history
+copying: canvasd copies the source agent's git-visible worktree into a fresh
+agent and seeds it with a bounded one-line prompt built only from durable
+operator/model messages. Memory, setup envelopes, approvals, receipts and tool
+internals are never copied into that seed, and optional terminal scrollback is
+current output rather than checkpointed history. When the daemon advertises
+`conversation_fork_before_seq`, `fork_conversation.before_seq` is an immutable
+SQLite sequence cutoff: only events with `seq` lower than that bound may seed
+the fork. Current clients pin the operator-selected finished-turn checkpoint
+(or, for PTY threads without authoritative model output, an operator-input
+boundary) before submit, so later source-thread activity cannot silently enter
+the fork. Older clients may omit `before_seq` and keep the latest-tail behavior;
+older daemons do not advertise checkpoint pinning and clients must not present
+a selected checkpoint as authoritative there.
+
 ### Kanban notes, vault, memory, artifacts
 
 | cmd               | Fields                                             | Effect |

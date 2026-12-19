@@ -2297,6 +2297,7 @@ fn fork_conversation(
     agent_id: String,
     goal: Option<String>,
     include_terminal: Option<bool>,
+    before_seq: Option<i64>,
 ) -> Result<serde_json::Value, String> {
     let failure = |message: String| {
         Ok(serde_json::json!({
@@ -2346,6 +2347,7 @@ fn fork_conversation(
         &source_name,
         goal.as_deref().unwrap_or(""),
         terminal_tail.as_deref(),
+        before_seq,
     ) {
         Ok(seed) => seed,
         Err(error) => return failure(error.to_string()),
