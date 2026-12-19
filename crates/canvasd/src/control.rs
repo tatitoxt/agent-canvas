@@ -736,6 +736,7 @@ fn snapshot_features() -> Vec<String> {
         "conversation_fork".to_string(),
         "bot_atomic_launch".to_string(),
         "bot_run_review_cancel".to_string(),
+        "bot_runs_all_boards".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());

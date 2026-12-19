@@ -667,6 +667,7 @@ export class CanvasClient {
   private supportsConversationFork = false;
   private supportsPlanTaskLaunch = false;
   private supportsBotAtomicLaunch = false;
+  private supportsAllBoardBotRuns = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultContentDigests = new Map<string, string>();
   private vaultPeeksInFlight = new Map<string, number>();
@@ -789,6 +790,7 @@ export class CanvasClient {
           this.supportsSlackConnectors = msg.features?.includes("connectors_slack_post") ?? false;
           this.supportsSlackGrantDelete = msg.features?.includes("connectors_slack_grant_delete") ?? false;
           this.supportsBotAtomicLaunch = msg.features?.includes("bot_atomic_launch") ?? false;
+          this.supportsAllBoardBotRuns = msg.features?.includes("bot_runs_all_boards") ?? false;
         }
         if (msg.type === "vault_peeked" && msg.sha256) {
           this.rememberVaultContentDigest(msg.dir ?? "", msg.path, msg.sha256);
@@ -1030,6 +1032,10 @@ export class CanvasClient {
   }
 
   private botRequests = new Map<string, (data: BotData | null, error: string | null) => void>();
+  get allBoardBotRunsSupported(): boolean {
+    return this.supportsAllBoardBotRuns;
+  }
+
   bots(board: string, action: BotAction): Promise<BotData> {
     if (!this.botAccess) return Promise.reject(new Error("Bot profiles require an operator connection."));
     const request_id = uuidV4();

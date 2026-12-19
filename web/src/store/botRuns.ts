@@ -2,7 +2,7 @@ import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { useBoard } from "./board";
 import { getDaemonClient } from "./board-connect";
-import type { Bot, BotRun } from "./bots";
+import type { Bot, BotData, BotRun } from "./bots";
 
 type BoardRuns = Record<string, { bots: Bot[]; runs: BotRun[] }>;
 export type BoardBotRun = BotRun & { board: string };
@@ -23,13 +23,24 @@ function refreshBotRunsNow() {
   const scope = JSON.stringify([canvasId, boardIds]);
   const request = ++revision;
   refreshInFlight = true;
-  void Promise.all(boardIds.map(async (board) => {
-    try {
-      return [board, await client.bots(board, { kind: "list" })] as const;
-    } catch {
-      return null;
-    }
-  })).then((results) => {
+  const resultsPromise: Promise<Array<readonly [string, BotData] | null>> = client.allBoardBotRunsSupported
+    ? client.bots("", { kind: "list_runs" }).then((data) => {
+      const grouped = new Map(boardIds.map((board) => [board, [] as BotRun[]]));
+      for (const run of data.runs ?? []) grouped.get(run.board_id)?.push(run);
+      return boardIds.map((board): readonly [string, BotData] => [board, {
+        reminders: [],
+        bots: [],
+        runs: grouped.get(board) ?? [],
+      }]);
+    }).catch(() => [])
+    : Promise.all(boardIds.map(async (board) => {
+      try {
+        return [board, await client.bots(board, { kind: "list" })] as const;
+      } catch {
+        return null;
+      }
+    }));
+  void resultsPromise.then((results) => {
     if (request !== revision || client !== getDaemonClient()) return;
     const successful = results.filter((result): result is NonNullable<typeof result> => Boolean(result));
     if (!successful.length) return;
@@ -60,6 +71,7 @@ function refreshBotRunsNow() {
 export function refreshBotRuns() {
   if (refreshInFlight) {
     refreshQueued = true;
+    revision++;
     return;
   }
   if (refreshTimer !== null) return;

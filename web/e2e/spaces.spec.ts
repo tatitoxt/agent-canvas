@@ -124,11 +124,15 @@ test("Spaces support keyboard rename and keyboard deletion of empty boards", asy
   const original = `keyboard-${Date.now().toString(36)}`;
   const renamed = `${original}-renamed-with-a-very-long-space-name`;
   const renameFrames: string[] = [];
+  const botRunListFrames: string[] = [];
   page.on("websocket", ws => ws.on("framesent", ({ payload }) => {
     if (typeof payload !== "string") return;
     try {
       const msg = JSON.parse(payload);
       if (msg.cmd === "rename_board") renameFrames.push(msg.name);
+      if (msg.cmd === "bots" && (msg.action?.kind === "list" || msg.action?.kind === "list_runs")) {
+        botRunListFrames.push(msg.action.kind);
+      }
     } catch { /* PTY and non-JSON frames share the socket. */ }
   }));
   const noiseNames = Array.from({ length: 16 }, (_, index) => `noise-${Date.now().toString(36)}-${index}`);
@@ -157,6 +161,9 @@ test("Spaces support keyboard rename and keyboard deletion of empty boards", asy
     await input.press("Enter");
     await expect(spaces.locator(`[data-board-tab='${id}']`)).toHaveAttribute("title", new RegExp(`^${renamed}`));
     expect(renameFrames).toEqual([renamed]);
+    expect(botRunListFrames.length).toBeGreaterThan(0);
+    expect(botRunListFrames.length).toBeLessThanOrEqual(4);
+    expect(botRunListFrames).not.toContain("list");
 
     const activeTab = spaces.locator(`[data-board-tab='${id}']`);
     const size = await activeTab.evaluate((el) => ({ clientWidth: el.clientWidth, scrollWidth: el.scrollWidth }));

@@ -64,6 +64,9 @@ fn valid_model_id(model: &str) -> bool {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BotAction {
     List,
+    /// Operator inbox/bell projection across every board in one round trip.
+    /// Board-scoped List remains the compatibility path for older clients.
+    ListRuns,
     Due,
     Skip {
         ticket: String,
@@ -101,6 +104,7 @@ pub enum BotAction {
 #[derive(Debug, Serialize, Clone)]
 pub struct BotRun {
     pub execution_id: String,
+    pub board_id: String,
     pub bot_id: String,
     pub task_id: String,
     pub run: String,
@@ -408,20 +412,37 @@ impl Store {
                 reminder_restored,
             });
         }
-        let bots = tx
-            .prepare("SELECT profile FROM local_bots WHERE board_id=?1 ORDER BY rowid")?
-            .query_map([board], |row| row.get::<_, String>(0))?
-            .map(|raw| Ok(serde_json::from_str(&raw?)?))
-            .collect::<Result<Vec<Bot>>>()?;
+        let all_board_runs = matches!(action, BotAction::ListRuns);
+        let bots = if all_board_runs {
+            vec![]
+        } else {
+            tx.prepare("SELECT profile FROM local_bots WHERE board_id=?1 ORDER BY rowid")?
+                .query_map([board], |row| row.get::<_, String>(0))?
+                .map(|raw| Ok(serde_json::from_str(&raw?)?))
+                .collect::<Result<Vec<Bot>>>()?
+        };
+        // Batch mode preserves the board-scoped projection instead of letting
+        // one noisy board consume a global cap: each board contributes at most
+        // its 100 newest rows in the same round trip. SQLite treats LIMIT -1
+        // as unlimited, relying on that per-board rank bound.
+        let run_limit = if all_board_runs { -1_i64 } else { 100_i64 };
+        let query_board = if all_board_runs { "" } else { board };
         let runs = tx.prepare("SELECT b.execution_id,b.bot_id,b.task_id,b.run,b.created,b.agent_id,
             b.state,b.origin,b.dedupe_key,b.started_at,b.finished_at,b.error,b.thread_id,
-            COALESCE(a.status,CASE WHEN b.agent_id IS NULL THEN 'unconfirmed' ELSE 'unavailable' END),b.profile,b.reviewed_at
-            FROM bot_runs b LEFT JOIN agents a ON a.id=b.agent_id AND COALESCE(a.board_id,'main')=b.board_id
-            WHERE b.board_id=?1 ORDER BY b.rowid DESC LIMIT 100")?
-            .query_map([board], |row| {
+            COALESCE(a.status,CASE WHEN b.agent_id IS NULL THEN 'unconfirmed' ELSE 'unavailable' END),b.profile,b.reviewed_at,b.board_id
+            FROM (
+                SELECT rowid AS bot_rowid,execution_id,board_id,bot_id,task_id,run,created,agent_id,
+                    state,origin,dedupe_key,started_at,finished_at,error,thread_id,profile,reviewed_at,
+                    ROW_NUMBER() OVER (PARTITION BY board_id ORDER BY rowid DESC) AS board_rank
+                FROM bot_runs
+            ) b LEFT JOIN agents a ON a.id=b.agent_id AND COALESCE(a.board_id,'main')=b.board_id
+            WHERE (?1='' AND b.board_rank<=100) OR b.board_id=?1
+            ORDER BY b.bot_rowid DESC LIMIT ?2")?
+            .query_map((query_board, run_limit), |row| {
                 let profile: Option<String> = row.get(14)?;
                 Ok(BotRun {
                     execution_id: row.get(0)?,
+                    board_id: row.get(16)?,
                     bot_id: row.get(1)?,
                     task_id: row.get(2)?,
                     run: row.get(3)?,
@@ -478,6 +499,101 @@ mod tests {
             "data:image/jpeg;base64,{}",
             "A".repeat(24577)
         )));
+    }
+
+    #[test]
+    fn list_runs_reads_all_boards_with_their_durable_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "amp".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 0,
+            skin: None,
+            avatar: String::new(),
+            memory_off: false,
+            account_id: None,
+            model: None,
+        };
+        for board in ["main", "other"] {
+            db.bot_action(board, BotAction::Save { bot: bot.clone() })
+                .unwrap();
+        }
+        for (board, task_id, run) in [
+            ("main", "panel-task-one", "Task one"),
+            ("other", "panel-task-two", "Task two"),
+        ] {
+            db.bot_action(
+                board,
+                BotAction::Reserve {
+                    bot: bot.clone(),
+                    ticket: None,
+                    task_id: task_id.into(),
+                    run: run.into(),
+                },
+            )
+            .unwrap();
+        }
+
+        let scoped = db.bot_action("main", BotAction::List).unwrap();
+        assert_eq!(scoped.runs.len(), 1);
+        assert_eq!(scoped.runs[0].board_id, "main");
+
+        let all = db.bot_action("", BotAction::ListRuns).unwrap();
+        assert!(all.bots.is_empty());
+        assert_eq!(all.runs.len(), 2);
+        let mut boards = all
+            .runs
+            .iter()
+            .map(|run| run.board_id.as_str())
+            .collect::<Vec<_>>();
+        boards.sort_unstable();
+        assert_eq!(boards, ["main", "other"]);
+    }
+
+    #[test]
+    fn list_runs_keeps_the_hundred_newest_rows_per_board() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = inbox_test_bot();
+        for board in ["main", "other"] {
+            db.bot_action(board, BotAction::Save { bot: bot.clone() })
+                .unwrap();
+            for index in 0..105 {
+                db.bot_action(
+                    board,
+                    BotAction::Reserve {
+                        bot: bot.clone(),
+                        ticket: None,
+                        task_id: format!("panel-task-cap-{board}-{index}"),
+                        run: format!("Task cap-{board}-{index}"),
+                    },
+                )
+                .unwrap();
+            }
+        }
+
+        let all = db.bot_action("", BotAction::ListRuns).unwrap();
+        assert_eq!(all.runs.len(), 200);
+        for board in ["main", "other"] {
+            let rows = all
+                .runs
+                .iter()
+                .filter(|run| run.board_id == board)
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 100);
+            assert!(rows
+                .iter()
+                .any(|run| run.task_id == format!("panel-task-cap-{board}-104")));
+            assert!(!rows
+                .iter()
+                .any(|run| run.task_id == format!("panel-task-cap-{board}-0")));
+        }
     }
 
     #[test]

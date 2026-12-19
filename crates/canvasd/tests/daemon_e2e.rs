@@ -3654,6 +3654,157 @@ async fn atomic_bot_launch_reserves_inside_spawn_without_orphan_gap() {
 }
 
 #[tokio::test]
+async fn bot_list_runs_batches_all_boards_in_one_operator_read() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let snapshot = next_ctrl(&mut operator, Duration::from_secs(3))
+        .await
+        .expect("operator should receive a snapshot");
+    assert!(
+        snapshot["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == "bot_runs_all_boards"),
+        "daemon should advertise batched bot-run reads: {snapshot:?}"
+    );
+    operator
+        .send(Message::Text(
+            json!({"cmd":"create_board","name":"batch-second"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let created = collect_until(&mut operator, Duration::from_secs(4), |m| {
+        m["type"] == "board_created" && m["name"] == "batch-second"
+    })
+    .await;
+    let second = created
+        .iter()
+        .find(|m| m["type"] == "board_created" && m["name"] == "batch-second")
+        .expect("second board should be created")["board_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    for (board, suffix) in [("main", "main"), (second.as_str(), "second")] {
+        let bot_id = if suffix == "main" {
+            "be8abba4-9a67-4ca7-a499-afba251ed201"
+        } else {
+            "4abdecb2-5c67-43c2-9ef9-43bbef17f202"
+        };
+        let bot = json!({
+            "id":bot_id,
+            "name":format!("Batch Scout {suffix}"),
+            "workspace":"",
+            "cli":"claude",
+            "instructions":"inspect the repository",
+            "memory":"",
+            "paused":false,
+            "minutes":0,
+            "avatar":"",
+            "memory_off":false
+        });
+        let save_id = format!("save-batch-{suffix}");
+        operator
+            .send(Message::Text(
+                json!({"cmd":"bots","board":board,"request_id":save_id,"action":{"kind":"save","bot":bot}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+            m["type"] == "bots" && m["request_id"] == save_id
+        })
+        .await;
+        assert!(
+            answer
+                .iter()
+                .any(|m| m["type"] == "bots" && m["error"].is_null()),
+            "{answer:?}"
+        );
+
+        let reserve_id = format!("reserve-batch-{suffix}");
+        operator
+            .send(Message::Text(
+                json!({
+                    "cmd":"bots",
+                    "board":board,
+                    "request_id":reserve_id,
+                    "action":{
+                        "kind":"reserve",
+                        "bot":bot,
+                        "ticket":null,
+                        "task_id":format!("panel-task-batch-{suffix}"),
+                        "run":format!("Task batch-{suffix}")
+                    }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+            m["type"] == "bots" && m["request_id"] == reserve_id
+        })
+        .await;
+        assert!(
+            answer
+                .iter()
+                .any(|m| m["type"] == "bots" && m["error"].is_null()),
+            "{answer:?}"
+        );
+    }
+
+    operator
+        .send(Message::Text(
+            json!({"cmd":"bots","board":"","request_id":"list-all-batch","action":{"kind":"list_runs"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+        m["type"] == "bots" && m["request_id"] == "list-all-batch"
+    })
+    .await;
+    let response = answer
+        .iter()
+        .find(|m| m["type"] == "bots" && m["request_id"] == "list-all-batch")
+        .expect("batched bot-run list should answer");
+    assert!(response["error"].is_null(), "{response:?}");
+    assert_eq!(response["data"]["bots"].as_array().unwrap().len(), 0);
+    let runs = response["data"]["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|run| {
+            run["task_id"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("panel-task-batch-")
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    let boards = runs
+        .iter()
+        .map(|run| run["board_id"].as_str().unwrap().to_string())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        boards,
+        ["main".to_string(), second.clone()]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+    );
+    assert!(runs.iter().all(|run| run["execution_id"].is_string()));
+}
+
+#[tokio::test]
 async fn atomic_bot_launch_failure_closes_its_own_reservation() {
     let d = Daemon::start();
     let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
