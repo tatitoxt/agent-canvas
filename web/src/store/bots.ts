@@ -18,6 +18,7 @@ export interface Bot {
 }
 export type BotRun = {
   execution_id: string;
+  board_id: string;
   bot_id: string;
   task_id: string;
   run: string;
@@ -37,7 +38,7 @@ export type BotRun = {
   bot?: Bot | null;
 };
 
-export type BotAction = {kind:"due"} | {kind:"skip";ticket:string} | { kind: "set_paused"; id: string; paused: boolean } | { kind: "list" } | { kind: "save"; bot: Bot } |
+export type BotAction = {kind:"due"} | {kind:"skip";ticket:string} | { kind: "set_paused"; id: string; paused: boolean } | { kind: "list" } | { kind: "list_runs" } | { kind: "save"; bot: Bot } |
   { kind: "reserve"; ticket?:string; bot: Bot; task_id: string; run: string } |
   { kind: "release"; bot_id: string; ticket?: string; task_id: string; run: string } |
   { kind: "mark_reviewed"; execution_id: string } |

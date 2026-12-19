@@ -176,9 +176,13 @@ through the authorized RPC and Inbox/badge count the same execution ids.
 
 `list` still includes the legacy derived `status` field for older clients, but
 clients should use durable `state` for execution history and live agent status
-only while `state` is `started`. Restoring a database snapshot marks active or
-reserved runs `interrupted` and defers reminder due times by their full
-interval, so a copied/restored board never fires bot work immediately.
+only while `state` is `started`. When `bot_runs_all_boards` is advertised,
+`list_runs` returns up to the 100 newest durable run rows for each live board
+in one round trip and includes each row's durable `board_id`; the board field
+in the envelope is unused for that read. Older clients can keep the board-scoped
+`list` fallback. Restoring a database snapshot marks active or reserved runs
+`interrupted` and defers reminder due times by their full interval, so a
+copied/restored board never fires bot work immediately.
 
 ### Plan-DAG tasks
 

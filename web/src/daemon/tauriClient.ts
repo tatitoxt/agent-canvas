@@ -216,6 +216,10 @@ export class TauriCanvasClient {
     }));
   }
 
+  get allBoardBotRunsSupported(): boolean {
+    return true;
+  }
+
   bots(board: string, action: BotAction): Promise<BotData> {
     return invoke<BotData>("bots", { board, action });
   }

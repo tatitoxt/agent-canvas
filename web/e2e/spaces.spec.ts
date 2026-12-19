@@ -124,16 +124,31 @@ test("Spaces support keyboard rename and keyboard deletion of empty boards", asy
   const original = `keyboard-${Date.now().toString(36)}`;
   const renamed = `${original}-renamed-with-a-very-long-space-name`;
   const renameFrames: string[] = [];
+  const botRunListFrames: string[] = [];
   page.on("websocket", ws => ws.on("framesent", ({ payload }) => {
     if (typeof payload !== "string") return;
     try {
       const msg = JSON.parse(payload);
       if (msg.cmd === "rename_board") renameFrames.push(msg.name);
+      if (msg.cmd === "bots" && (msg.action?.kind === "list" || msg.action?.kind === "list_runs")) {
+        botRunListFrames.push(msg.action.kind);
+      }
     } catch { /* PTY and non-JSON frames share the socket. */ }
   }));
-  const [id] = await createBoards([original]);
+  const noiseNames = Array.from({ length: 16 }, (_, index) => `noise-${Date.now().toString(36)}-${index}`);
+  const createdIds = await createBoards([...noiseNames, original]);
+  const noiseIds = createdIds.slice(0, -1);
+  const id = createdIds[createdIds.length - 1];
+  let noiseDeleted = false;
   try {
     await boot(page);
+    await expect.poll(() => botRunListFrames.length, { timeout: 3_000 }).toBeGreaterThan(0);
+    const initialBotRunReads = botRunListFrames.length;
+    // Deleting many Spaces while this client is open used to fan out enough
+    // bot-run refreshes to exhaust the shared control-input budget. Interactive
+    // board edits must still reach the daemon after that burst.
+    await deleteBoards(noiseIds);
+    noiseDeleted = true;
     const spaces = page.locator("nav").filter({ hasText: "Spaces" });
     const tab = spaces.locator(`[data-board-tab='${id}']`);
     await expect(tab).toBeVisible();
@@ -148,6 +163,9 @@ test("Spaces support keyboard rename and keyboard deletion of empty boards", asy
     await input.press("Enter");
     await expect(spaces.locator(`[data-board-tab='${id}']`)).toHaveAttribute("title", new RegExp(`^${renamed}`));
     expect(renameFrames).toEqual([renamed]);
+    await expect.poll(() => botRunListFrames.length, { timeout: 3_000 }).toBeGreaterThan(initialBotRunReads);
+    expect(botRunListFrames.length).toBeLessThanOrEqual(4);
+    expect(botRunListFrames).not.toContain("list");
 
     const activeTab = spaces.locator(`[data-board-tab='${id}']`);
     const size = await activeTab.evaluate((el) => ({ clientWidth: el.clientWidth, scrollWidth: el.scrollWidth }));
@@ -158,6 +176,7 @@ test("Spaces support keyboard rename and keyboard deletion of empty boards", asy
     await expect(spaces.locator(`[data-board-tab='${id}']`)).toHaveCount(0);
     await expect.poll(() => new URL(page.url()).searchParams.get("board")).toBe("main");
   } finally {
+    if (!noiseDeleted) await deleteBoards(noiseIds).catch(() => undefined);
     await deleteBoards([id]).catch(() => undefined);
   }
 });

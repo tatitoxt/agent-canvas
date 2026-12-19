@@ -5,6 +5,7 @@ import type { BotRun } from "./bots";
 function run(execution_id: string, state: string, reviewed_at: string | null = null): BotRun {
   return {
     execution_id,
+    board_id: "main",
     bot_id: "bot",
     task_id: `panel-task-${execution_id}`,
     run: `Task ${execution_id}`,

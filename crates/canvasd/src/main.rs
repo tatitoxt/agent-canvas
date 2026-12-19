@@ -2678,7 +2678,9 @@ fn handle_client_msg_scoped(
         } => {
             let mutating = !matches!(
                 &action,
-                canvasd::store::bots::BotAction::List | canvasd::store::bots::BotAction::Due
+                canvasd::store::bots::BotAction::List
+                    | canvasd::store::bots::BotAction::ListRuns
+                    | canvasd::store::bots::BotAction::Due
             );
             let result = match action {
                 canvasd::store::bots::BotAction::Cancel { execution_id } => {
