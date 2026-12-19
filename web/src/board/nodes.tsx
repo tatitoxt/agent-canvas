@@ -13,7 +13,9 @@ import { useChromeResizeGuard } from "./chromeResizeGuard";
 import { isChatAgentCommand } from "../agentChoices";
 import { PreviewRegion } from "../components/PreviewRegion";
 import { PreviewGrab } from "../components/PreviewGrab";
-import { buildPreviewPrompt, inspectPreviewElement, type PreviewAnnotation, type PreviewElementSelection } from "../lib/preview";
+import { DeliveryConfirmDialog } from "../components/DeliveryConfirmDialog";
+import { buildPreviewPrompt, inspectPreviewElement, previewDeliveryInclusions, type PreviewAnnotation, type PreviewElementSelection } from "../lib/preview";
+import { deliveryBytes, excerptDeliveryPayload, notifyDeliveryReceipt } from "../lib/delivery";
 import type {
   AgentNodeData,
   BoardNodeData,
@@ -1550,6 +1552,7 @@ export const WebNode = memo(function WebNode({
   const [drawing, setDrawing] = useState(false);
   const [grabbing, setGrabbing] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [deliveryTarget, setDeliveryTarget] = useState<{ id: string; name: string; command?: string; status: string } | null>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
@@ -1570,11 +1573,8 @@ export const WebNode = memo(function WebNode({
   const availableAgents = useMemo(() => Object.values(agents)
     .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done" && isChatAgentCommand(agent.command))
     .sort((a, b) => a.name.localeCompare(b.name)), [agents, activeBoard]);
-  const sendToAgent = (agentId: string, agentName: string) => {
-    const sent = sendAgentMessage(agentId, buildPreviewPrompt(data.url, annotation ?? undefined, grab ?? undefined));
-    setPickerOpen(false);
-    notify(sent ? `preview queued for ${agentName}` : `preview not sent to ${agentName}`);
-  };
+  const deliveryPrompt = deliveryTarget ? buildPreviewPrompt(data.url, annotation ?? undefined, grab ?? undefined) : "";
+  const deliveryIncluded = deliveryTarget ? previewDeliveryInclusions(data.url, annotation ?? undefined, grab ?? undefined) : [];
   return (
     <div
       className="glass-panel"
@@ -1677,7 +1677,7 @@ export const WebNode = memo(function WebNode({
                 type="button"
                 role="menuitem"
                 className="nodrag nokey"
-                onClick={() => sendToAgent(agent.id, agent.name)}
+                onClick={() => { setPickerOpen(false); setDeliveryTarget(agent); }}
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -1718,6 +1718,24 @@ export const WebNode = memo(function WebNode({
           cancel={() => setGrabbing(false)}
           commit={value => { setGrab(value); if (value) setAnnotation(null); setGrabbing(false); }} />
       </div>
+      {deliveryTarget ? (
+        <DeliveryConfirmDialog
+          kind="web preview"
+          recipient={deliveryTarget.name}
+          recipientDetail={`${deliveryTarget.status}${deliveryTarget.command ? ` · ${deliveryTarget.command}` : ""}`}
+          origin={data.url}
+          bytes={deliveryBytes(deliveryPrompt)}
+          included={deliveryIncluded}
+          excerpt={excerptDeliveryPayload(deliveryPrompt)}
+          confirmLabel="Send preview"
+          close={() => setDeliveryTarget(null)}
+          confirm={() => sendAgentMessage(
+            deliveryTarget.id,
+            deliveryPrompt,
+            (receipt) => notifyDeliveryReceipt(notify, "preview", deliveryTarget.name, receipt),
+          )}
+        />
+      ) : null}
     </div>
   );
 });

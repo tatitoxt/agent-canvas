@@ -5,6 +5,7 @@ import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
 import { DiffView } from "./DiffView";
 import { ConversationForkDialog } from "./ConversationForkDialog";
+import { DeliveryConfirmDialog } from "./DeliveryConfirmDialog";
 import {
   buildReviewPrompt,
   inlineCommentLine,
@@ -16,6 +17,7 @@ import {
 import { isChatAgentCommand } from "../agentChoices";
 import type { DiffFile, DiffHunk } from "../lib/unifiedDiff";
 import { conflictCountByAgent, detectWorktreeConflicts } from "../lib/conflictRadar";
+import { deliveryBytes, excerptDeliveryPayload, notifyDeliveryReceipt } from "../lib/delivery";
 
 const mono: React.CSSProperties = {
   fontFamily: "var(--cv-mono, ui-monospace, monospace)",
@@ -27,6 +29,16 @@ function nextCommentId() {
 }
 
 const NO_COMMENTS: InlineReviewComment[] = [];
+
+type DiffDelivery = {
+  prompt: string;
+  filePath: string;
+  scope: "file" | "hunk";
+  hunkHeader?: string;
+  recipientId: string;
+  recipientName: string;
+  recipientDetail: string;
+};
 
 /** Review panel — one worktree at a time, with the agent's uncommitted output
  * rendered as files and hunks instead of a raw wall of diff text. */
@@ -49,6 +61,8 @@ export function ReviewPanel() {
   const { openTerm } = usePanelActions();
   const [freshSendBaseline, setFreshSendBaseline] = useState<number | null>(null);
   const [conversationForkOpen, setConversationForkOpen] = useState(false);
+  const [commentsConfirmOpen, setCommentsConfirmOpen] = useState(false);
+  const [diffDelivery, setDiffDelivery] = useState<DiffDelivery | null>(null);
 
   const trees = useMemo(
     () =>
@@ -70,6 +84,8 @@ export function ReviewPanel() {
 
   useEffect(() => {
     setFreshSendBaseline(null);
+    setCommentsConfirmOpen(false);
+    setDiffDelivery(null);
   }, [selectedId]);
 
   useEffect(() => {
@@ -121,16 +137,12 @@ export function ReviewPanel() {
       return;
     }
     const sentCommentIds = selectedComments.map((comment) => comment.id);
+    const subject = `${sentCommentIds.length} review comment${sentCommentIds.length === 1 ? "" : "s"}`;
+    const recipient = selectedName ?? "agent";
     const sent = sendAgentMessage(selectedId, preparedComments.prompt, (receipt) => {
+      notifyDeliveryReceipt(notify, subject, recipient, receipt);
       if (receipt.status === "written") {
-        notify(`${sentCommentIds.length} review comment${sentCommentIds.length === 1 ? "" : "s"} queued for ${selectedName ?? "agent"}`);
         for (const commentId of sentCommentIds) removeReviewComment(selectedId, commentId);
-      } else if (receipt.status === "held") {
-        notify("review comments are held for approval; kept in the tray until delivery is confirmed");
-      } else if (receipt.status === "unconfirmed") {
-        notify("review comment delivery is unconfirmed; comments kept in the tray");
-      } else {
-        notify("review comments were rejected before delivery; comments kept in the tray");
       }
     });
     if (!sent) notify("review comments were not sent");
@@ -164,10 +176,17 @@ export function ReviewPanel() {
     return () => window.clearTimeout(timeout);
   }, [freshSendBaseline, notify]);
   const addToChat = useCallback((file: DiffFile, hunk?: DiffHunk) => {
-    if (!selectedId) return;
-    const sent = sendAgentMessage(selectedId, buildReviewPrompt(file, hunk));
-    notify(sent ? `review context queued for ${selectedName ?? "agent"}` : "review context was not sent");
-  }, [selectedId, selectedName, sendAgentMessage, notify]);
+    if (!selectedId || !selected) return;
+    setDiffDelivery({
+      prompt: buildReviewPrompt(file, hunk),
+      filePath: file.path,
+      scope: hunk ? "hunk" : "file",
+      hunkHeader: hunk?.header,
+      recipientId: selectedId,
+      recipientName: selected.name,
+      recipientDetail: `${selected.status}${selected.command ? ` · ${selected.command}` : ""}`,
+    });
+  }, [selectedId, selected]);
   const forkPending = selectedId ? Boolean(forkOutputStates[selectedId]) : false;
   const forkSelectedOutput = useCallback(() => {
     if (!selectedId || forkPending) return;
@@ -374,7 +393,7 @@ export function ReviewPanel() {
                       : freshSendBaseline !== null
                         ? "refreshing the diff before sending"
                         : `refresh the diff and send ${selectedComments.length} comments to ${selectedName ?? "agent"}`}
-                  onClick={sendInlineComments}
+                  onClick={() => setCommentsConfirmOpen(true)}
                 >
                   {freshSendBaseline !== null ? "checking diff…" : "send comments"}
                 </button>
@@ -410,6 +429,49 @@ export function ReviewPanel() {
           </div>
         </>
       )}
+    {selected && commentsConfirmOpen && selectedComments.length > 0 && (
+      <DeliveryConfirmDialog
+        kind="diff comments"
+        recipient={selected.name}
+        recipientDetail={`${selected.status}${selected.command ? ` · ${selected.command}` : ""}`}
+        origin={`uncommitted diff · ${selected.branch ?? selected.worktree ?? selected.name}`}
+        bytes={preparedComments.bytes}
+        included={[
+          `${preparedComments.includedCount} comment${preparedComments.includedCount === 1 ? "" : "s"} across ${new Set(selectedComments.map((comment) => comment.filePath)).size} file${new Set(selectedComments.map((comment) => comment.filePath)).size === 1 ? "" : "s"}`,
+          ...[...new Set(selectedComments.map((comment) => comment.filePath))].slice(0, 4),
+          "diff freshness: refreshed immediately before delivery",
+        ]}
+        excerpt={excerptDeliveryPayload(preparedComments.prompt)}
+        confirmLabel="Send comments"
+        close={() => setCommentsConfirmOpen(false)}
+        confirm={() => {
+          sendInlineComments();
+          return true;
+        }}
+      />
+    )}
+    {diffDelivery && (
+      <DeliveryConfirmDialog
+        kind="diff context"
+        recipient={diffDelivery.recipientName}
+        recipientDetail={diffDelivery.recipientDetail}
+        origin={`uncommitted diff · ${diffDelivery.filePath}`}
+        bytes={deliveryBytes(diffDelivery.prompt)}
+        included={[
+          `scope: ${diffDelivery.scope}`,
+          ...(diffDelivery.hunkHeader ? [`hunk: ${diffDelivery.hunkHeader}`] : []),
+          "diff snapshot: as shown when this delivery was opened",
+        ]}
+        excerpt={excerptDeliveryPayload(diffDelivery.prompt)}
+        confirmLabel={`Send ${diffDelivery.scope}`}
+        close={() => setDiffDelivery(null)}
+        confirm={() => sendAgentMessage(
+          diffDelivery.recipientId,
+          diffDelivery.prompt,
+          (receipt) => notifyDeliveryReceipt(notify, "review context", diffDelivery.recipientName, receipt),
+        )}
+      />
+    )}
     {selected && conversationForkOpen && (
       <ConversationForkDialog
         agent={selected}

@@ -5,6 +5,7 @@ import { prepareDocumentReview, type ReviewDocument } from "../lib/reviewContext
 import { useBoard } from "../store/board";
 import { Icon } from "./icons";
 import { actionBtn } from "./panelChrome";
+import { notifyDeliveryReceipt } from "../lib/delivery";
 import "./DocumentReview.css";
 
 export function DocumentReview(doc: ReviewDocument) {
@@ -46,6 +47,7 @@ function ReviewDialog({ doc, close }: { doc: ReviewDocument; close: () => void }
     <header>{kind === "note" ? "Saved note" : "Artifact"} · {context?.bytes ?? 0} bytes{context?.truncated && " · Excerpt only"}</header>
     <h3>{source}</h3>
     <pre>{context?.excerpt}</pre>
+    <p>Included: {kind} excerpt{context?.truncated ? " (trimmed to fit)" : ""} · no screenshot or other attachments</p>
     <label>Send for review
       <select value={selected?.id ?? ""} disabled={!!reason}
         onChange={e => { setTarget(e.target.value); setError(""); }}>
@@ -58,12 +60,13 @@ function ReviewDialog({ doc, close }: { doc: ReviewDocument; close: () => void }
       <button type="button" onClick={close}>Cancel</button>
       <button type="button" disabled={!!reason || !selected} onClick={() => {
         if (!context || !selected || reason) return;
-        if (!useBoard.getState().sendAgentMessage(selected.id, context.prompt)) {
+        if (!useBoard.getState().sendAgentMessage(selected.id, context.prompt, (receipt) => {
+          notifyDeliveryReceipt(useBoard.getState().notify, `${kind} review`, selected.name, receipt);
+        })) {
           setError("Not queued. Check the agent’s pending messages and connection.");
           return;
         }
         close();
-        useBoard.getState().notify(`Review queued for ${selected.name}`);
       }}>Send for review</button>
     </footer>
   </dialog>;
