@@ -187,6 +187,8 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
       await expect(staleDelivery).toContainText("stale diff comments");
       await expect(staleDelivery).toContainText("no longer matches the refreshed diff");
       await expect(staleDelivery).toContainText("original quoted line as reference data");
+      await expect(staleDelivery).toContainText("anchors only as historical reference data");
+      await expect(staleDelivery).toContainText("\"stale\":true");
       return staleDelivery;
     };
 
@@ -226,8 +228,6 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     expect(spawnBarBox!.y + spawnBarBox!.height).toBeLessThanOrEqual(bottomDockBox!.y + 1);
 
     const commandPreview = approvalBar.locator(".cv-approval-command");
-    await expect(commandPreview).toContainText("historical reference data");
-    await expect(commandPreview).toContainText("\"stale\":true");
     await commandPreview.click();
     await expect(commandPreview).toHaveAttribute("aria-expanded", "true");
     await commandPreview.click();
